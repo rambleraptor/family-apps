@@ -810,4 +810,89 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
     abort.abort();
     await reader.cancel().catch(() => {});
   });
+
+  it('delegates defaults, default_now, integer, constraints, immutability, and exact nested hooks natively to myhomestead v0.2.0', async () => {
+    // 1. Exact nested collection hook path registered (no `*` fallback).
+    const hooksList = await app.backend.json<{ results?: Array<{ id: string; collection: string }> }>(
+      '/v1/hooks',
+    );
+    const notesHook = (hooksList.results ?? []).find((h) => h.id === 'sync-notes-todo-tag-create');
+    expect(notesHook?.collection).toBe('users/notes');
+
+    // 2. Native `default_now` on direct `/v1/users/{id}/notes` create.
+    const directNoteRes = await app.backend.rawFetch(`/v1/users/${memberId}/notes`, {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: 'Direct note default_now check' }),
+    });
+    expect(directNoteRes.status).toBe(200);
+    const directNote = (await directNoteRes.json()) as { written_at?: string };
+    expect(directNote.written_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // 3. Native `kind: 'integer'` + `minimum` on direct `/v1/home-tasks`.
+    const badFloat = await app.backend.rawFetch('/v1/home-tasks', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Bad Float', interval_count: 1.5, interval_unit: 'month', next_due: '2026-12-31' }),
+    });
+    expect(badFloat.status).toBe(400);
+
+    const badMin = await app.backend.rawFetch('/v1/home-tasks', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Bad Min', interval_count: 0, interval_unit: 'month', next_due: '2026-12-31' }),
+    });
+    expect(badMin.status).toBe(400);
+
+    // 4. Native regex `pattern` on direct `/v1/credit-cards`.
+    const badPattern = await app.backend.rawFetch('/v1/credit-cards', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Test Card', issuer: 'Bank', annual_fee: 0, last_four: '12ab' }),
+    });
+    expect(badPattern.status).toBe(400);
+
+    // 5. Native `default` + `immutable: true` on `bookmarks.visibility`.
+    const bmRes = await req('/api/aep/bookmarks', {
+      method: 'POST',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://example.com/native-defaults', title: 'Native Defaults' }),
+    });
+    expect(bmRes.status).toBe(201);
+    const bm = (await bmRes.json()) as { id: string; visibility?: string; status?: string; saved_at?: string };
+    expect(bm.visibility).toBe('private');
+    expect(bm.status).toBe('pending');
+    expect(bm.saved_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // Echoing the same immutable value on PATCH succeeds.
+    const sameEcho = await req(`/api/aep/bookmarks/${bm.id}`, {
+      method: 'PATCH',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visibility: 'private', title: 'Updated Title' }),
+    });
+    expect(sameEcho.status).toBe(200);
+
+    // Changing immutable `visibility` fails with 400 (both through /api/aep and directly on /v1).
+    const mutateViaAep = await req(`/api/aep/bookmarks/${bm.id}`, {
+      method: 'PATCH',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visibility: 'household' }),
+    });
+    expect(mutateViaAep.status).toBe(400);
+
+    const mutateDirect = await app.backend.rawFetch(`/v1/bookmarks/${bm.id}`, {
+      method: 'PATCH',
+      token: memberToken,
+      headers: { 'Content-Type': 'application/merge-patch+json' },
+      body: JSON.stringify({ visibility: 'household' }),
+    });
+    expect(mutateDirect.status).toBe(400);
+  });
 });

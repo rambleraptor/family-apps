@@ -17,17 +17,17 @@ const registry = new AdapterRegistry([
 const noteReg = registry.getBySingular('note')!;
 
 describe('adapter/filter — SQL pushdown vs local fallback', () => {
-  it('pushes standard comparisons, has(), in, and string methods down to myhomestead SQL', () => {
+  it('pushes standard comparisons, has(), and in operators down to myhomestead SQL', () => {
     expect(needsLocalFilter('title == "Hello"', noteReg)).toBe(false);
-    expect(needsLocalFilter('title.contains("Hello")', noteReg)).toBe(false);
-    expect(needsLocalFilter('title.startsWith("He")', noteReg)).toBe(false);
-    expect(needsLocalFilter('title.endsWith("lo")', noteReg)).toBe(false);
     expect(needsLocalFilter('"work" in tags', noteReg)).toBe(false);
     expect(needsLocalFilter('title in ["A", "B"]', noteReg)).toBe(false);
     expect(needsLocalFilter('has(title)', noteReg)).toBe(false);
   });
 
-  it('keeps local fallback for quantifiers, regex matches, legacy function syntax, and encrypted/JSON fields', () => {
+  it('keeps local fallback for case-insensitive string ops, quantifiers, regex matches, and encrypted/JSON fields', () => {
+    expect(needsLocalFilter('title.contains("hello")', noteReg)).toBe(true);
+    expect(needsLocalFilter('title.startsWith("he")', noteReg)).toBe(true);
+    expect(needsLocalFilter('title.endsWith("lo")', noteReg)).toBe(true);
     expect(needsLocalFilter('tags.exists(t, t.contains("wo"))', noteReg)).toBe(true);
     expect(needsLocalFilter('tags.all(t, t != "")', noteReg)).toBe(true);
     expect(needsLocalFilter('title.matches("^He")', noteReg)).toBe(true);

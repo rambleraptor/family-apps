@@ -78,8 +78,6 @@ export interface RegisteredResource {
   nestedFileFields: Set<string>;
   /** Top-level `system: true` fields. */
   systemFields: Set<string>;
-  /** Top-level `immutable: true` fields. */
-  immutableFields: Set<string>;
   /** Synthesized `<field>_text` companion fields from `ai.extract_text` / `ai.embed`. */
   aiTextFields: Set<string>;
   /** Outbound references declared on top-level string / string[] fields. */
@@ -192,7 +190,6 @@ export class AdapterRegistry {
       const topLevelFileFields = new Set<string>();
       const nestedFileFields = new Set<string>();
       const systemFields = new Set<string>();
-      const immutableFields = new Set<string>();
       const aiTextFields = new Set<string>();
       const outboundRefs: RegisteredResource['outboundRefs'] = [];
 
@@ -210,7 +207,6 @@ export class AdapterRegistry {
           nestedFileFields.add(name);
         }
         if (field.system) systemFields.add(name);
-        if (field.immutable) immutableFields.add(name);
         if (field.type === 'string' && field.reference) {
           outboundRefs.push({
             field: name,
@@ -242,7 +238,6 @@ export class AdapterRegistry {
         topLevelFileFields,
         nestedFileFields,
         systemFields,
-        immutableFields,
         aiTextFields,
         outboundRefs,
       };

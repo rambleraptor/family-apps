@@ -322,10 +322,8 @@ export function createSyncWorker(
       throw new Error(`failed to inspect worker ${SYNC_WORKER_ID}: ${existingRes.status}`);
     }
 
-    // 2. Register durable `after_*` hooks for every route.
-    //    Uses exact parent-qualified nested collection keys (e.g. `users/notes`,
-    //    `users/bookmark-inboxes`) natively on `myhomestead`, falling back to `*`
-    //    only on older `myhomestead` builds that reject `/` in hook collections.
+    // 2. Register durable `after_*` hooks using exact collection keys
+    //    (including parent-qualified nested paths like `users/notes`).
     const existingHooks = await backend
       .json<{ results?: Array<{ id: string }> }>('/v1/hooks')
       .catch(() => ({ results: [] }));
@@ -333,10 +331,7 @@ export function createSyncWorker(
 
     for (const route of routes) {
       if (existingHookIds.has(route.hookId)) continue;
-      let res = await postHook(route, route.expectedCollection);
-      if (res.status === 400 && route.expectedCollection.includes('/')) {
-        res = await postHook(route, '*');
-      }
+      const res = await postHook(route, route.expectedCollection);
       if (!res.ok && res.status !== 409) {
         syncLog.warn('failed to register pull-worker hook', {
           hookId: route.hookId,
