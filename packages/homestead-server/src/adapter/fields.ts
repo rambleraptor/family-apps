@@ -3,10 +3,11 @@
  * bridging for the `myhomestead` thin adapter.
  *
  * This module implements the `rambleraptor/homestead` field semantics that
- * `myhomestead/homestead` does not natively perform in Rust:
- *   - `default`, `defaultFromFlag`, `stamp: 'create'`
- *   - JSON Schema constraints (`minimum`, `maximum`, `pattern`, `minLength`, etc.)
- *   - `immutable` & `system` field enforcement
+ * layer on top of `myhomestead/homestead`'s native schema engine (which
+ * natively enforces `default`, `default_now`, `integer`, JSON Schema
+ * constraints, `enum`, and `immutable`):
+ *   - `defaultFromFlag` (live app-flag default lookup)
+ *   - `system` field stripping on non-system client writes
  *   - `encrypted: true` (AES-256-GCM envelope via `security/crypto.ts`)
  *   - `secret: true | { hint }` (write-only encrypted envelope + `{ $secret }` descriptor)
  *   - JSON-encoded open `object` / `variants` / nested `file` arrays
@@ -126,93 +127,28 @@ export function unwrapSecretValue(
 }
 
 /**
- * Validate JSON-Schema constraints that `myhomestead/homestead` does not yet
- * enforce natively (`integer` whole-number check, string length/regex, numeric
- * bounds/step, array length/uniqueness). Basic scalar, array, and `enum` type
- * checks are enforced natively by `myhomestead`.
+ * Validate array length/uniqueness constraints on JSON-encoded array fields
+ * (stored as `kind: 'string'` in `myhomestead`, e.g. `chat.messages.attachments`).
+ * All native field types (`string`, `enum`, `number`, `integer`, `bool`, `array`)
+ * and their constraints, defaults, and immutability are enforced natively by
+ * `myhomestead/homestead`.
  */
-export function validateFieldValue(name: string, field: FieldDef, value: unknown): void {
-  if (value === undefined || value === null) return;
-
-  if (field.type === 'string' && typeof value === 'string') {
-    const len = [...value].length;
-    if (field.minLength !== undefined && len < field.minLength) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must be at least ${field.minLength} characters`,
-      );
-    }
-    if (field.maxLength !== undefined && len > field.maxLength) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must be at most ${field.maxLength} characters`,
-      );
-    }
-    if (field.pattern !== undefined) {
-      const re = new RegExp(field.pattern);
-      if (!re.test(value)) {
-        throw new AdapterValidationError(
-          400,
-          `field "${name}" does not match pattern ${field.pattern}`,
-        );
+function validateJsonEncodedArrayField(name: string, field: FieldDef, value: unknown): void {
+  if (field.type !== 'array' || !Array.isArray(value)) return;
+  if (field.minItems !== undefined && value.length < field.minItems) {
+    throw new AdapterValidationError(400, `field "${name}" must have at least ${field.minItems} items`);
+  }
+  if (field.maxItems !== undefined && value.length > field.maxItems) {
+    throw new AdapterValidationError(400, `field "${name}" must have at most ${field.maxItems} items`);
+  }
+  if (field.uniqueItems) {
+    const seen = new Set<string>();
+    for (const item of value) {
+      const key = JSON.stringify(item);
+      if (seen.has(key)) {
+        throw new AdapterValidationError(400, `field "${name}" must contain unique items`);
       }
-    }
-  } else if ((field.type === 'number' || field.type === 'integer') && typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new AdapterValidationError(400, `field "${name}" must be a finite number`);
-    }
-    if (field.type === 'integer' && !Number.isInteger(value)) {
-      throw new AdapterValidationError(400, `field "${name}" must be an integer`);
-    }
-    if (field.minimum !== undefined && value < field.minimum) {
-      throw new AdapterValidationError(400, `field "${name}" must be >= ${field.minimum}`);
-    }
-    if (field.maximum !== undefined && value > field.maximum) {
-      throw new AdapterValidationError(400, `field "${name}" must be <= ${field.maximum}`);
-    }
-    if (field.exclusiveMinimum !== undefined && value <= field.exclusiveMinimum) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must be > ${field.exclusiveMinimum}`,
-      );
-    }
-    if (field.exclusiveMaximum !== undefined && value >= field.exclusiveMaximum) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must be < ${field.exclusiveMaximum}`,
-      );
-    }
-    if (field.multipleOf !== undefined && field.multipleOf > 0) {
-      const quotient = value / field.multipleOf;
-      if (Math.abs(quotient - Math.round(quotient)) > 1e-9) {
-        throw new AdapterValidationError(
-          400,
-          `field "${name}" must be a multiple of ${field.multipleOf}`,
-        );
-      }
-    }
-  } else if (field.type === 'array' && Array.isArray(value)) {
-    if (field.minItems !== undefined && value.length < field.minItems) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must have at least ${field.minItems} items`,
-      );
-    }
-    if (field.maxItems !== undefined && value.length > field.maxItems) {
-      throw new AdapterValidationError(
-        400,
-        `field "${name}" must have at most ${field.maxItems} items`,
-      );
-    }
-    if (field.uniqueItems) {
-      const seen = new Set<string>();
-      for (const item of value) {
-        const key = JSON.stringify(item);
-        if (seen.has(key)) {
-          throw new AdapterValidationError(400, `field "${name}" must contain unique items`);
-        }
-        seen.add(key);
-      }
+      seen.add(key);
     }
   }
 }
@@ -460,16 +396,17 @@ export async function prepareWritePayload(
       const current = working[name];
       const missing = current === undefined || current === null || current === '';
       if (!missing) continue;
-      if (field.stamp === 'create') {
-        working[name] = nowRFC3339();
-      } else if (field.default !== undefined) {
-        working[name] = field.default;
-      } else if (field.defaultFromFlag && readAppFlag) {
+      if (field.defaultFromFlag && readAppFlag) {
         const flagVal = await readAppFlag(
           field.defaultFromFlag.app,
           field.defaultFromFlag.key,
         );
         if (flagVal) working[name] = flagVal;
+      } else if (reg.jsonEncodedFields.has(name) && field.default !== undefined) {
+        working[name] = field.default;
+      } else if (current === '' && (field.default !== undefined || field.stamp === 'create')) {
+        // Omit empty string so `myhomestead` applies its native `default` / `default_now`.
+        delete working[name];
       }
     }
   }
@@ -499,15 +436,6 @@ export async function prepareWritePayload(
 
     // System fields: drop from non-system client writes.
     if (field.system && !isSystemWrite) {
-      continue;
-    }
-
-    // Immutable fields: reject updates that attempt to change an already-set value.
-    if (mode === 'update' && field.immutable && value !== undefined) {
-      const prev = existing?.[backendKey] ?? existing?.[name];
-      if (prev !== undefined && prev !== null && JSON.stringify(prev) !== JSON.stringify(value)) {
-        throw new AdapterValidationError(400, `field "${name}" is immutable and cannot be changed`);
-      }
       continue;
     }
 
@@ -567,14 +495,12 @@ export async function prepareWritePayload(
       continue;
     }
 
-    // Validate constraints not yet enforced natively by `myhomestead`.
-    if (value !== undefined && value !== null) {
-      validateFieldValue(name, field, value);
-    }
-
     // JSON-encoded complex fields (objects, variants, top-level files, nested-file arrays).
     if (reg.jsonEncodedFields.has(name)) {
       if (value === undefined) continue;
+      if (value !== null) {
+        validateJsonEncodedArrayField(name, field, value);
+      }
       if (
         mode === 'update' &&
         value !== null &&

@@ -21,7 +21,17 @@ const log = createLogger('myhomestead-schema');
 
 export interface MyHomesteadFieldSchema {
   name: string;
-  kind: 'string' | 'enum' | 'number' | 'bool' | 'timestamp' | 'money' | 'reference' | 'array' | 'object';
+  kind:
+    | 'string'
+    | 'enum'
+    | 'number'
+    | 'integer'
+    | 'bool'
+    | 'timestamp'
+    | 'money'
+    | 'reference'
+    | 'array'
+    | 'object';
   required?: boolean;
   description?: string;
   searchable?: boolean;
@@ -29,6 +39,20 @@ export interface MyHomesteadFieldSchema {
   collection?: string;
   of?: Omit<MyHomesteadFieldSchema, 'name' | 'required' | 'description' | 'searchable'>;
   fields?: MyHomesteadFieldSchema[];
+  default?: unknown;
+  default_now?: boolean;
+  immutable?: boolean;
+  min_length?: number;
+  max_length?: number;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  exclusive_minimum?: number;
+  exclusive_maximum?: number;
+  multiple_of?: number;
+  min_items?: number;
+  max_items?: number;
+  unique_items?: boolean;
 }
 
 export interface MyHomesteadVerbPolicy {
@@ -70,10 +94,14 @@ export const GUESTS_GROUP_ID = 'guests';
 /** Convert a `rambleraptor` `FieldDef` to a `myhomestead` `FieldSchema`. */
 export function translateFieldDef(name: string, field: FieldDef): MyHomesteadFieldSchema {
   const backendName = toBackendFieldName(name);
-  const base: Pick<MyHomesteadFieldSchema, 'name' | 'required' | 'description' | 'searchable'> = {
+  const base: Pick<
+    MyHomesteadFieldSchema,
+    'name' | 'required' | 'description' | 'searchable' | 'immutable'
+  > = {
     name: backendName,
-    required: false, // Validation enforced by adapter/hooks to preserve legacy optional/default behavior
+    required: false, // Requiredness handled by app forms/custom methods to preserve legacy optional behavior
     description: field.description || '',
+    ...(field.immutable ? { immutable: true } : {}),
   };
 
   if (field.encrypted || field.secret) {
@@ -93,24 +121,66 @@ export function translateFieldDef(name: string, field: FieldDef): MyHomesteadFie
         ? field.enum.filter((v): v is string => typeof v === 'string' && v !== '')
         : [];
       if (enumValues.length > 0) {
-        return { ...base, kind: 'enum', values: enumValues };
+        return {
+          ...base,
+          kind: 'enum',
+          values: enumValues,
+          ...(typeof field.default === 'string' && enumValues.includes(field.default)
+            ? { default: field.default }
+            : {}),
+        };
       }
-      return { ...base, kind: 'string' };
+      return {
+        ...base,
+        kind: 'string',
+        ...(typeof field.default === 'string' ? { default: field.default } : {}),
+        ...(field.stamp === 'create' ? { default_now: true } : {}),
+        ...(field.minLength !== undefined ? { min_length: field.minLength } : {}),
+        ...(field.maxLength !== undefined ? { max_length: field.maxLength } : {}),
+        ...(field.pattern !== undefined ? { pattern: field.pattern } : {}),
+      };
     }
     case 'number':
     case 'integer':
-      return { ...base, kind: 'number' };
+      return {
+        ...base,
+        kind: field.type === 'integer' ? 'integer' : 'number',
+        ...(typeof field.default === 'number' ? { default: field.default } : {}),
+        ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
+        ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
+        ...(field.exclusiveMinimum !== undefined
+          ? { exclusive_minimum: field.exclusiveMinimum }
+          : {}),
+        ...(field.exclusiveMaximum !== undefined
+          ? { exclusive_maximum: field.exclusiveMaximum }
+          : {}),
+        ...(field.multipleOf !== undefined ? { multiple_of: field.multipleOf } : {}),
+      };
     case 'boolean':
-      return { ...base, kind: 'bool' };
+      return {
+        ...base,
+        kind: 'bool',
+        ...(typeof field.default === 'boolean' ? { default: field.default } : {}),
+      };
     case 'array': {
       const itemType = field.items?.type;
       const ofKind =
-        itemType === 'number' || itemType === 'integer'
-          ? 'number'
-          : itemType === 'boolean'
-            ? 'bool'
-            : 'string';
-      return { ...base, kind: 'array', of: { kind: ofKind } };
+        itemType === 'integer'
+          ? 'integer'
+          : itemType === 'number'
+            ? 'number'
+            : itemType === 'boolean'
+              ? 'bool'
+              : 'string';
+      return {
+        ...base,
+        kind: 'array',
+        of: { kind: ofKind },
+        ...(Array.isArray(field.default) ? { default: field.default } : {}),
+        ...(field.minItems !== undefined ? { min_items: field.minItems } : {}),
+        ...(field.maxItems !== undefined ? { max_items: field.maxItems } : {}),
+        ...(field.uniqueItems ? { unique_items: true } : {}),
+      };
     }
     default:
       return { ...base, kind: 'string' };
@@ -476,6 +546,20 @@ function specsEquivalent(a: MyHomesteadCollectionSpec, b: MyHomesteadCollectionS
       searchable: f.searchable ?? null,
       values: f.values ?? null,
       of: f.of ?? null,
+      default: f.default ?? null,
+      default_now: Boolean(f.default_now),
+      immutable: Boolean(f.immutable),
+      min_length: f.min_length ?? null,
+      max_length: f.max_length ?? null,
+      pattern: f.pattern ?? null,
+      minimum: f.minimum ?? null,
+      maximum: f.maximum ?? null,
+      exclusive_minimum: f.exclusive_minimum ?? null,
+      exclusive_maximum: f.exclusive_maximum ?? null,
+      multiple_of: f.multiple_of ?? null,
+      min_items: f.min_items ?? null,
+      max_items: f.max_items ?? null,
+      unique_items: Boolean(f.unique_items),
     }));
   return (
     JSON.stringify(normFields(a.fields ?? [])) === JSON.stringify(normFields(b.fields ?? [])) &&

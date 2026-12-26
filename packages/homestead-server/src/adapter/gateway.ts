@@ -973,7 +973,7 @@ export class MyHomesteadAdapter {
 
       const includeRaw = searchParams.get('include');
       const rawFilter = searchParams.get('filter') ?? '';
-      let runFilterLocally = Boolean(rawFilter) && needsLocalFilter(rawFilter, reg);
+      const runFilterLocally = Boolean(rawFilter) && needsLocalFilter(rawFilter, reg);
 
       let results: Array<Record<string, unknown>> = [];
       let nextPageToken: string | undefined;
@@ -993,22 +993,14 @@ export class MyHomesteadAdapter {
           `/v1/${resolved.backendPath}${qs ? `?${qs}` : ''}`,
           { token },
         );
-        if (res.status === 400 && rawFilter) {
-          // Older `myhomestead` builds that don't yet support a newer filter
-          // operator return 400; fall back transparently to in-process CEL.
-          runFilterLocally = true;
-        } else {
-          if (!res.ok) return mapBackendError(res);
-          const data = (await res.json()) as {
-            results?: Array<Record<string, unknown>>;
-            next_page_token?: string;
-          };
-          results = (data.results ?? []).map((r) => transformReadRecord(reg, r));
-          nextPageToken = data.next_page_token;
-        }
-      }
-
-      if (runFilterLocally) {
+        if (!res.ok) return mapBackendError(res);
+        const data = (await res.json()) as {
+          results?: Array<Record<string, unknown>>;
+          next_page_token?: string;
+        };
+        results = (data.results ?? []).map((r) => transformReadRecord(reg, r));
+        nextPageToken = data.next_page_token;
+      } else {
         results = [];
         nextPageToken = undefined;
         let pageToken = '';
@@ -1178,13 +1170,13 @@ export class MyHomesteadAdapter {
       const caller = await this.authenticateToken(token);
       if (!caller) return errorJson(401, 'authentication required');
 
-      // Fetch existing raw record when needed for immutable checks, If-Match,
-      // secrets, or RFC 7396 merge-patching of JSON-encoded object fields.
+      // Fetch existing raw record when needed for If-Match, secrets, or
+      // RFC 7396 merge-patching of JSON-encoded object fields (`immutable` is
+      // enforced natively by `myhomestead`).
       const ifMatch = request.headers.get('if-match');
       let existingRaw: Record<string, unknown> | null = null;
       if (
         ifMatch ||
-        reg.immutableFields.size > 0 ||
         reg.secretFields.size > 0 ||
         reg.jsonEncodedFields.size > 0
       ) {
