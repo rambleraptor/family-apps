@@ -900,7 +900,16 @@ export class MyHomesteadAdapter {
     if (raw.delete_time) return errorJson(404, 'record not found');
     const meta = findStoredFileMeta(resolved.resource, raw, { field, fileId });
     if (!meta) return errorJson(404, 'file not found');
-    return downloadBlobFromBackend(this.backend, token, meta, resolved.publicPath);
+    // Record read access was already authorized above under the caller's token.
+    // Download the underlying blob with the service token so shared/granted
+    // records and cron-ingested files succeed even when the blob owner differs
+    // from the caller.
+    return downloadBlobFromBackend(
+      this.backend,
+      this.backend.serviceToken,
+      meta,
+      resolved.publicPath,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -1289,6 +1298,27 @@ export class MyHomesteadAdapter {
     return errorJson(405, 'method not allowed');
   }
 
+  /**
+   * Resolve the primary household admin (`users/{id}`) so private records
+   * created by background service jobs (e.g. email ingestion crons running
+   * under `superusers/...`) are owned by the household admin rather than an
+   * internal service principal.
+   */
+  private async resolvePrimaryAdminOwner(): Promise<string | null> {
+    try {
+      const res = await this.backend.rawFetch('/v1/users?max_page_size=50');
+      if (!res.ok) return null;
+      const data = (await res.json()) as { results?: Array<Record<string, unknown>> };
+      const users = data.results ?? [];
+      const admin = users.find((u) => u.type === 'superuser') ?? users[0];
+      return admin && typeof admin.id === 'string' && admin.id
+        ? `users/${admin.id}`
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async resolveOwnerForCreate(
     reg: RegisteredResource,
     body: Record<string, unknown>,
@@ -1298,6 +1328,10 @@ export class MyHomesteadAdapter {
     const ownerOverride = overrideOwnerId();
     if (ownerOverride) return `users/${bareId(ownerOverride)}`;
     const callerOwner = callerRef.includes('/') ? callerRef : `users/${callerRef}`;
+    const resolvePrivateOwner = async (): Promise<string> =>
+      callerOwner.startsWith('superusers/')
+        ? ((await this.resolvePrimaryAdminOwner()) ?? callerOwner)
+        : callerOwner;
     if (reg.def.parents?.[0] === 'user') {
       const m = collectionBackendPath && /^users\/([^/]+)\//.exec(collectionBackendPath);
       if (m && m[1] && m[1] !== '-') {
@@ -1306,10 +1340,10 @@ export class MyHomesteadAdapter {
       return callerOwner;
     }
     const access = reg.def.access;
-    if (access?.model === 'private') return callerOwner;
+    if (access?.model === 'private') return resolvePrivateOwner();
     if (access?.model === 'per-record') {
       const val = body[access.field] ?? reg.def.fields[access.field]?.default;
-      return val === access.sharedValue ? HOUSEHOLD_GROUP_ID : callerOwner;
+      return val === access.sharedValue ? HOUSEHOLD_GROUP_ID : resolvePrivateOwner();
     }
     // Nested child resources without their own `access` model (e.g. `bookmark-page`
     // under `bookmark`, `message` under `conversation`) inherit their parent's owner.

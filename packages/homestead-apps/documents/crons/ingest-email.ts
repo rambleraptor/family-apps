@@ -75,10 +75,34 @@ function attachmentKey(index: number, att: EmailAttachment): string {
   return `${index}:${att.filename}`;
 }
 
+/** Extension → MIME fallback when a mailer tags a PDF/image as `application/octet-stream`. */
+const EXTENSION_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+/**
+ * Normalize an attachment's MIME type (strip parameters, lowercase) and fall
+ * back to the filename extension when a sender tags a PDF or image as
+ * `application/octet-stream`.
+ */
+function resolvedAttachmentMimeType(att: EmailAttachment): string {
+  const base = (att.mimeType ?? '').split(';', 1)[0]!.trim().toLowerCase();
+  if (base && base !== 'application/octet-stream') return base;
+  const extMatch = /\.([a-z0-9]+)$/i.exec(att.filename ?? '');
+  const inferred = extMatch ? EXTENSION_MIME[extMatch[1]!.toLowerCase()] : undefined;
+  return inferred ?? (base || 'application/octet-stream');
+}
+
 /** A PDF, or an image big enough to be a real photo/scan (see threshold above). */
 function isIngestibleAttachment(att: EmailAttachment): boolean {
-  if (att.mimeType === 'application/pdf') return true;
-  if (!IMAGE_MIME.test(att.mimeType)) return false;
+  const mime = resolvedAttachmentMimeType(att);
+  if (mime === 'application/pdf') return true;
+  if (!IMAGE_MIME.test(mime)) return false;
   return att.size === undefined || att.size >= IMPORTANT_IMAGE_MIN_BYTES;
 }
 
@@ -128,11 +152,16 @@ function bodyFilename(message: EmailMessage): string {
  * content hash even though its per-message attachment key differs. `content_hash`
  * is hex, so it's safe to inline into the filter expression.
  */
+/** Escape a string for double-quoted CEL/AEP filter literals. */
+function filterString(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
 async function contentHashExists(
   documents: CollectionRef<Document>,
   hash: string,
 ): Promise<boolean> {
-  const matches = await documents.listAll({ filter: `content_hash == '${hash}'` });
+  const matches = await documents.listAll({ filter: `content_hash == ${filterString(hash)}` });
   return matches.length > 0;
 }
 
@@ -184,7 +213,7 @@ const handler: CronHandler = async ({ token, log }) => {
 
     // Which of this message's parts (attachments or body) are already filed?
     const existing = await documents.listAll({
-      filter: `source_email_id == '${ref.id}'`,
+      filter: `source_email_id == ${filterString(ref.id)}`,
     });
     const filed = new Set(
       existing.map((d) => d.source_email_attachment).filter((v): v is string => !!v),
@@ -205,16 +234,19 @@ const handler: CronHandler = async ({ token, log }) => {
     // The unit of work per message: attachments when any qualify, else the
     // body. Each entry knows how to produce its bytes + document fields.
     const parts = ingestible.length
-      ? ingestible.map(({ att, key }) => ({
-          key,
-          isBody: false,
-          load: () => provider.getAttachment(message.id, att.id),
-          fields: {
-            title: titleFromFilename(att.filename || 'email-attachment'),
-            mime_type: att.mimeType,
-            filename: att.filename || 'attachment',
-          },
-        }))
+      ? ingestible.map(({ att, key }) => {
+          const mimeType = resolvedAttachmentMimeType(att);
+          return {
+            key,
+            isBody: false,
+            load: () => provider.getAttachment(message.id, att.id),
+            fields: {
+              title: titleFromFilename(att.filename || 'email-attachment'),
+              mime_type: mimeType,
+              filename: att.filename || 'attachment',
+            },
+          };
+        })
       : [
           {
             key: BODY_KEY,
@@ -288,15 +320,19 @@ const handler: CronHandler = async ({ token, log }) => {
           try {
             await documents.record(doc.id).invoke('classify', {});
           } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
             console.error(`[documents] classify trigger failed for ${doc.id}`, error);
+            await log(`message ${ref.id}: classify trigger failed for ${doc.id}: ${detail}`);
           }
         }
       } catch (error) {
         messageFailed = true;
+        const detail = error instanceof Error ? error.message : String(error);
         console.error(
           `[documents] failed to ingest ${part.key} from message ${ref.id}`,
           error,
         );
+        await log(`message ${ref.id}: failed to ingest ${part.key}: ${detail}`);
       }
     }
 
@@ -308,7 +344,9 @@ const handler: CronHandler = async ({ token, log }) => {
         await provider.trashMessage(ref.id);
         trashed++;
       } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
         console.error(`[documents] failed to trash message ${ref.id}`, error);
+        await log(`message ${ref.id}: failed to trash: ${detail}`);
       }
     }
   }

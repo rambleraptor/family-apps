@@ -462,4 +462,55 @@ describe('documents-ingest-email', () => {
     expect(invokeFn).not.toHaveBeenCalled();
     expect(provider.trashMessage).toHaveBeenCalledWith('m1');
   });
+
+  it('normalizes uppercase/parameterized MIME types and octet-stream PDFs/images', async () => {
+    provider.listMessages.mockResolvedValue([{ id: 'm1' }]);
+    provider.getMessage.mockResolvedValue(
+      message({
+        attachments: [
+          {
+            id: 'a1',
+            filename: 'Statement.PDF',
+            mimeType: 'APPLICATION/PDF; name="Statement.PDF"',
+            size: 1200,
+          },
+          {
+            id: 'a2',
+            filename: 'receipt.pdf',
+            mimeType: 'application/octet-stream',
+            size: 1200,
+          },
+          {
+            id: 'a3',
+            filename: 'scan.JPG',
+            mimeType: 'application/octet-stream',
+            size: 200_000,
+          },
+        ],
+      }),
+    );
+
+    const result = await handler(ctx);
+
+    expect(result.uploaded).toBe(3);
+    const mimes = createFn.mock.calls.map(
+      (c) => (c[1] as Record<string, unknown>).mime_type,
+    );
+    expect(mimes).toEqual(['application/pdf', 'application/pdf', 'image/jpeg']);
+    expect(provider.trashMessage).toHaveBeenCalledWith('m1');
+  });
+
+  it('records ingest errors in the operation log', async () => {
+    provider.listMessages.mockResolvedValue([{ id: 'm1' }]);
+    provider.getMessage.mockResolvedValue(message());
+    createFn.mockRejectedValueOnce(new Error('upload rejected'));
+
+    const result = await handler(ctx);
+
+    expect(result.uploaded).toBe(0);
+    expect(provider.trashMessage).not.toHaveBeenCalled();
+    expect(ctx.log).toHaveBeenCalledWith(
+      'message m1: failed to ingest 0:receipt.pdf: upload rejected',
+    );
+  });
 });
