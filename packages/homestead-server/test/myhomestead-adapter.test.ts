@@ -895,4 +895,177 @@ describe('homestead-server thin layer on myhomestead/homestead', () => {
     });
     expect(mutateDirect.status).toBe(400);
   });
+
+  it('ingests Gmail PDF + body emails via documents-ingest-email, assigns admin owner, supports shared downloads, and deduplicates re-runs', async () => {
+    const { runCronHook } = await import('../src/cron');
+    const { operationStore } = await import('@rambleraptor/homestead-core/server/operations');
+    const { setEmailConfig } = await import('@rambleraptor/homestead-core/server/email/config');
+    const { setAiConfig } = await import('@rambleraptor/homestead-core/server/ai/config');
+    const registryMod = await import('../src/app-registry');
+
+    const hook = registryMod
+      .getAllCronHooks()
+      .find((h: { id: string }) => h.id === 'documents-ingest-email');
+    expect(hook).toBeDefined();
+
+    const pdfBytes = Buffer.from('%PDF-1.4 gmail integration test pdf');
+    const trashed: string[] = [];
+    const gmailMessages: Record<string, unknown> = {
+      'gmail-pdf-1': {
+        id: 'gmail-pdf-1',
+        threadId: 't-pdf',
+        internalDate: String(Date.parse('2026-12-28T09:00:00Z')),
+        payload: {
+          mimeType: 'multipart/mixed',
+          headers: [
+            { name: 'From', value: 'Bank <bank@example.com>' },
+            { name: 'Subject', value: 'Monthly Statement' },
+          ],
+          parts: [
+            {
+              mimeType: 'application/octet-stream',
+              filename: 'statement-dec.pdf',
+              body: { attachmentId: 'att-pdf-1', size: pdfBytes.length },
+            },
+          ],
+        },
+      },
+      'gmail-body-1': {
+        id: 'gmail-body-1',
+        threadId: 't-body',
+        internalDate: String(Date.parse('2026-12-28T10:00:00Z')),
+        payload: {
+          mimeType: 'text/html',
+          headers: [
+            { name: 'From', value: 'Acme <receipts@acme.test>' },
+            { name: 'Subject', value: 'Your receipt from Acme' },
+          ],
+          body: { data: Buffer.from('<p>Total: <b>$42.00</b></p>').toString('base64url') },
+        },
+      },
+    };
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return Promise.resolve(
+          Response.json({ access_token: 'mock-gmail-token', expires_in: 3600 }),
+        );
+      }
+      if (url.startsWith('https://gmail.googleapis.com/gmail/v1/users/')) {
+        const u = new URL(url);
+        const p = u.pathname.replace(/^\/gmail\/v1\/users\/[^/]+/, '');
+        if (p === '/messages') {
+          const remaining = Object.keys(gmailMessages).filter((id) => !trashed.includes(id));
+          return Promise.resolve(Response.json({ messages: remaining.map((id) => ({ id })) }));
+        }
+        const trashMatch = /^\/messages\/([^/]+)\/trash$/.exec(p);
+        if (trashMatch && init?.method === 'POST') {
+          trashed.push(decodeURIComponent(trashMatch[1]!));
+          return Promise.resolve(Response.json({ id: trashMatch[1] }));
+        }
+        const attMatch = /^\/messages\/([^/]+)\/attachments\/([^/]+)$/.exec(p);
+        if (attMatch) {
+          return Promise.resolve(Response.json({ data: pdfBytes.toString('base64url') }));
+        }
+        const msgMatch = /^\/messages\/([^/]+)$/.exec(p);
+        if (msgMatch) {
+          return Promise.resolve(
+            Response.json(gmailMessages[decodeURIComponent(msgMatch[1]!)] ?? {}),
+          );
+        }
+        return Promise.resolve(new Response('not mocked', { status: 404 }));
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      setAiConfig(null);
+      setEmailConfig({
+        provider: 'gmail',
+        auth: { clientId: 'cid', clientSecret: 'csec', refreshToken: 'rtok' },
+        query: 'in:inbox',
+      });
+
+      await runCronHook(app.backend, hook!, operationStore);
+      expect(trashed.sort()).toEqual(['gmail-body-1', 'gmail-pdf-1']);
+
+      // Ingested documents must be owned by the household admin (not `superusers/...`).
+      const rawDocsRes = await app.backend.rawFetch('/v1/documents?max_page_size=50');
+      expect(rawDocsRes.ok).toBe(true);
+      const rawDocs = ((await rawDocsRes.json()) as { results?: Array<Record<string, unknown>> })
+        .results ?? [];
+      const pdfDoc = rawDocs.find((d) => d.source_email_id === 'gmail-pdf-1');
+      const bodyDoc = rawDocs.find((d) => d.source_email_id === 'gmail-body-1');
+      expect(pdfDoc).toBeDefined();
+      expect(bodyDoc).toBeDefined();
+      expect(pdfDoc?.owner).toBe(`users/${adminId}`);
+      expect(bodyDoc?.owner).toBe(`users/${adminId}`);
+      expect(pdfDoc?.mime_type).toBe('application/pdf');
+      expect(bodyDoc?.mime_type).toBe('text/plain');
+
+      // Household admin can list and download both encrypted files.
+      const adminPdfDl = await req(`/api/aep/documents/${pdfDoc!.id}:download`, {
+        token: adminToken,
+      });
+      expect(adminPdfDl.status).toBe(200);
+      expect(Buffer.from(await adminPdfDl.arrayBuffer()).toString()).toBe(pdfBytes.toString());
+
+      const adminBodyDl = await req(`/api/aep/documents/${bodyDoc!.id}:download`, {
+        token: adminToken,
+      });
+      expect(adminBodyDl.status).toBe(200);
+      const bodyContent = await adminBodyDl.text();
+      expect(bodyContent).toContain('Subject: Your receipt from Acme');
+      expect(bodyContent).toContain('Total: $42.00');
+
+      // Regular household member cannot download private docs until shared,
+      // and CAN download once granted read access.
+      const deniedDl = await req(`/api/aep/documents/${pdfDoc!.id}:download`, {
+        token: memberToken,
+      });
+      expect([403, 404]).toContain(deniedDl.status);
+
+      const grantRes = await req('/api/aep/access-grants', {
+        method: 'POST',
+        token: adminToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject_type: 'user',
+          subject_id: memberId,
+          target_scope: 'record',
+          resource_type: 'document',
+          resource_id: String(pdfDoc!.id),
+          capability: 'read',
+          effect: 'allow',
+        }),
+      });
+      expect(grantRes.status).toBe(201);
+
+      const sharedDl = await req(`/api/aep/documents/${pdfDoc!.id}:download`, {
+        token: memberToken,
+      });
+      expect(sharedDl.status).toBe(200);
+      expect(Buffer.from(await sharedDl.arrayBuffer()).toString()).toBe(pdfBytes.toString());
+
+      // Re-running with the same messages still visible skips both via provenance dedup.
+      trashed.length = 0;
+      await runCronHook(app.backend, hook!, operationStore);
+      expect(trashed.sort()).toEqual(['gmail-body-1', 'gmail-pdf-1']);
+      const afterDocsRes = await app.backend.rawFetch('/v1/documents?max_page_size=50');
+      const afterDocs = ((await afterDocsRes.json()) as { results?: Array<Record<string, unknown>> })
+        .results ?? [];
+      expect(afterDocs.filter((d) => d.source_email_id === 'gmail-pdf-1')).toHaveLength(1);
+      expect(afterDocs.filter((d) => d.source_email_id === 'gmail-body-1')).toHaveLength(1);
+    } finally {
+      globalThis.fetch = prevFetch;
+      setEmailConfig(null);
+    }
+  });
 });
