@@ -24,8 +24,11 @@ import {
   useUpdateFeedingSession,
   useUpdatePumpingSession,
 } from '../hooks/useBabyMutations';
-import type { BabyLogEntry, VolumeUnit } from '../types';
+import type { BabyLogEntry, BreastSide, VolumeUnit } from '../types';
 import {
+  breastLabel,
+  breastShortLabel,
+  formatBreastTime,
   formatCompactTime,
   formatMilkBagLabel,
   formatVolume,
@@ -60,12 +63,16 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
   const [dateTime, setDateTime] = useState('');
   const [duration, setDuration] = useState('');
   const [showBreastDetails, setShowBreastDetails] = useState(false);
-  const [breastMinutes, setBreastMinutes] = useState('');
+  const [startingBreast, setStartingBreast] = useState<BreastSide | null>(null);
+  const [leftBreastMinutes, setLeftBreastMinutes] = useState('');
+  const [rightBreastMinutes, setRightBreastMinutes] = useState('');
+  const [legacyBreastMinutes, setLegacyBreastMinutes] = useState<number | null>(null);
   const [breastVolume, setBreastVolume] = useState('');
   const [notes, setNotes] = useState('');
   const [copiedLabel, setCopiedLabel] = useState(false);
   const [volumeError, setVolumeError] = useState<string | undefined>();
-  const [breastMinutesError, setBreastMinutesError] = useState<string | undefined>();
+  const [leftBreastMinutesError, setLeftBreastMinutesError] = useState<string | undefined>();
+  const [rightBreastMinutesError, setRightBreastMinutesError] = useState<string | undefined>();
   const [breastVolumeError, setBreastVolumeError] = useState<string | undefined>();
   const [timeError, setTimeError] = useState<string | undefined>();
   const [durationError, setDurationError] = useState<string | undefined>();
@@ -82,7 +89,9 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
     if (!entry) return;
     const hasBreast =
       entry.kind === 'feeding' &&
-      ((entry.breast_minutes != null && entry.breast_minutes > 0) ||
+      ((entry.left_breast_minutes != null && entry.left_breast_minutes > 0) ||
+        (entry.right_breast_minutes != null && entry.right_breast_minutes > 0) ||
+        (entry.breast_minutes != null && entry.breast_minutes > 0) ||
         entry.breastDisplayVolume > 0);
     setVolume(
       entry.volumeStatus === 'recorded'
@@ -94,10 +103,21 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
     setDateTime(Number.isNaN(parsed.getTime()) ? '' : toLocalDateTimeInput(parsed));
     setDuration(entry.duration_minutes != null ? String(entry.duration_minutes) : '');
     setShowBreastDetails(hasBreast);
-    setBreastMinutes(
-      entry.breast_minutes != null && entry.breast_minutes > 0
-        ? String(entry.breast_minutes)
+    setStartingBreast(entry.kind === 'feeding' ? (entry.starting_breast ?? null) : null);
+    setLeftBreastMinutes(
+      entry.left_breast_minutes != null && entry.left_breast_minutes > 0
+        ? String(entry.left_breast_minutes)
         : '',
+    );
+    setRightBreastMinutes(
+      entry.right_breast_minutes != null && entry.right_breast_minutes > 0
+        ? String(entry.right_breast_minutes)
+        : '',
+    );
+    setLegacyBreastMinutes(
+      entry.hasLegacyBreastMinutes && entry.breast_minutes != null && entry.breast_minutes > 0
+        ? entry.breast_minutes
+        : null,
     );
     setBreastVolume(
       entry.volumeStatus === 'recorded' && entry.breastDisplayVolume > 0
@@ -107,7 +127,8 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
     setNotes(entry.notes ?? '');
     setCopiedLabel(false);
     setVolumeError(undefined);
-    setBreastMinutesError(undefined);
+    setLeftBreastMinutesError(undefined);
+    setRightBreastMinutesError(undefined);
     setBreastVolumeError(undefined);
     setTimeError(undefined);
     setDurationError(undefined);
@@ -171,6 +192,8 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
     timestamp: string;
     parsedDuration: number | null | undefined;
     parsedBreastMinutes: number | null | undefined;
+    parsedLeftBreastMinutes: number | null | undefined;
+    parsedRightBreastMinutes: number | null | undefined;
   } | null => {
     if (!entry) return null;
     const timestamp = fromLocalDateTimeInput(dateTime);
@@ -181,6 +204,8 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
 
     let parsedDuration: number | null | undefined;
     let parsedBreastMinutes: number | null | undefined;
+    let parsedLeftBreastMinutes: number | null | undefined;
+    let parsedRightBreastMinutes: number | null | undefined;
     if (entry.kind === 'feeding') {
       const trimmedDuration = duration.trim();
       if (trimmedDuration === '') {
@@ -194,24 +219,52 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
         parsedDuration = Math.round(n);
       }
 
-      const trimmedBreastMin = breastMinutes.trim();
-      if (trimmedBreastMin === '') {
-        parsedBreastMinutes = null;
+      const trimmedLeft = leftBreastMinutes.trim();
+      if (trimmedLeft === '') {
+        parsedLeftBreastMinutes = null;
       } else {
-        const n = Number(trimmedBreastMin);
+        const n = Number(trimmedLeft);
         if (!Number.isFinite(n) || n < 0) {
-          setBreastMinutesError('Enter valid minutes');
+          setLeftBreastMinutesError('Enter valid minutes');
           return null;
         }
         const rounded = Math.round(n);
-        parsedBreastMinutes = rounded > 0 ? rounded : null;
+        parsedLeftBreastMinutes = rounded > 0 ? rounded : null;
+      }
+
+      const trimmedRight = rightBreastMinutes.trim();
+      if (trimmedRight === '') {
+        parsedRightBreastMinutes = null;
+      } else {
+        const n = Number(trimmedRight);
+        if (!Number.isFinite(n) || n < 0) {
+          setRightBreastMinutesError('Enter valid minutes');
+          return null;
+        }
+        const rounded = Math.round(n);
+        parsedRightBreastMinutes = rounded > 0 ? rounded : null;
+      }
+
+      if (parsedLeftBreastMinutes != null || parsedRightBreastMinutes != null) {
+        parsedBreastMinutes = (parsedLeftBreastMinutes ?? 0) + (parsedRightBreastMinutes ?? 0);
+      } else if (legacyBreastMinutes != null && legacyBreastMinutes > 0) {
+        parsedBreastMinutes = legacyBreastMinutes;
+      } else {
+        parsedBreastMinutes = null;
       }
     }
 
     setTimeError(undefined);
     setDurationError(undefined);
-    setBreastMinutesError(undefined);
-    return { timestamp, parsedDuration, parsedBreastMinutes };
+    setLeftBreastMinutesError(undefined);
+    setRightBreastMinutesError(undefined);
+    return {
+      timestamp,
+      parsedDuration,
+      parsedBreastMinutes,
+      parsedLeftBreastMinutes,
+      parsedRightBreastMinutes,
+    };
   };
 
   const handleSave = async (e: FormEvent) => {
@@ -239,7 +292,9 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
     const trimmedVol = volume.trim();
     const hasBreastData =
       isFeed &&
-      (parsedBreastVol > 0 || (common.parsedBreastMinutes != null && common.parsedBreastMinutes > 0));
+      (parsedBreastVol > 0 ||
+        (common.parsedBreastMinutes != null && common.parsedBreastMinutes > 0) ||
+        startingBreast !== null);
     const keepUnknown =
       trimmedVol === '' && parsedBreastVol === 0 && entry.volumeStatus === 'unknown';
     const isPendingPlaceholder = trimmedVol === '00';
@@ -319,6 +374,9 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
             ...breastVolumePatch,
             duration_minutes: common.parsedDuration,
             breast_minutes: common.parsedBreastMinutes,
+            left_breast_minutes: common.parsedLeftBreastMinutes,
+            right_breast_minutes: common.parsedRightBreastMinutes,
+            starting_breast: startingBreast,
             notes: trimmedNotes ? trimmedNotes : null,
           },
         });
@@ -332,14 +390,23 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
           },
         });
       }
+      const savedBreastTime = isFeed
+        ? formatBreastTime({
+            left_breast_minutes: common.parsedLeftBreastMinutes ?? undefined,
+            right_breast_minutes: common.parsedRightBreastMinutes ?? undefined,
+            breast_minutes: common.parsedBreastMinutes ?? undefined,
+          })
+        : null;
       toast.success(
         keepUnknown
           ? 'Saved changes'
           : isPendingPlaceholder
             ? 'Marked as needing volume'
-            : totalDisplayVol === 0 && common.parsedBreastMinutes
-              ? `Updated (${common.parsedBreastMinutes}m on breast)`
-              : `Updated to ${formatVolume(totalDisplayVol)} ${unitLabel(unit)}`,
+            : totalDisplayVol === 0 && savedBreastTime
+              ? `Updated (${savedBreastTime})`
+              : totalDisplayVol === 0 && isFeed && startingBreast
+                ? `Updated (started ${breastShortLabel(startingBreast)})`
+                : `Updated to ${formatVolume(totalDisplayVol)} ${unitLabel(unit)}`,
       );
       onClose();
     } catch {
@@ -367,6 +434,9 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
             volume_status: 'unknown',
             duration_minutes: common.parsedDuration,
             breast_minutes: common.parsedBreastMinutes,
+            left_breast_minutes: common.parsedLeftBreastMinutes,
+            right_breast_minutes: common.parsedRightBreastMinutes,
+            starting_breast: startingBreast,
             notes: trimmedNotes ? trimmedNotes : null,
           },
         });
@@ -402,8 +472,11 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
       volumeStatus,
       duration_minutes,
       breast_minutes,
+      left_breast_minutes,
+      right_breast_minutes,
       breastVolumeMl,
       breastDisplayVolume,
+      starting_breast: existingStartingBreast,
       notes: existingNotes,
     } = entry;
 
@@ -423,6 +496,13 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
       kind === 'feeding'
         ? {
             ...(breast_minutes != null && breast_minutes > 0 ? { breast_minutes } : {}),
+            ...(left_breast_minutes != null && left_breast_minutes > 0
+              ? { left_breast_minutes }
+              : {}),
+            ...(right_breast_minutes != null && right_breast_minutes > 0
+              ? { right_breast_minutes }
+              : {}),
+            ...(existingStartingBreast ? { starting_breast: existingStartingBreast } : {}),
             ...(volumeStatus === 'recorded' && breastVolumeMl > 0
               ? entryUnit === 'oz'
                 ? { breast_volume_ml: breastVolumeMl, breast_volume_oz: breastDisplayVolume }
@@ -551,6 +631,54 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
           </div>
 
           {isFeeding && (
+            <div className="space-y-1.5">
+              <span className="block text-sm font-medium text-brand-navy">
+                Starting breast (optional)
+              </span>
+              <div
+                role="group"
+                aria-label="Starting breast"
+                className="inline-flex rounded-xl border border-gray-200 bg-gray-50 p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => setStartingBreast(null)}
+                  aria-pressed={startingBreast === null}
+                  data-testid="baby-edit-breast-none"
+                  className={cn(
+                    'inline-flex h-8 items-center justify-center rounded-lg px-3 text-xs font-medium transition-colors',
+                    startingBreast === null
+                      ? 'bg-white text-brand-navy shadow-sm'
+                      : 'text-brand-slate hover:text-brand-navy',
+                  )}
+                >
+                  None
+                </button>
+                {(['left', 'right'] as const).map((side) => {
+                  const isSelected = startingBreast === side;
+                  return (
+                    <button
+                      key={side}
+                      type="button"
+                      onClick={() => setStartingBreast((cur) => (cur === side ? null : side))}
+                      aria-pressed={isSelected}
+                      data-testid={`baby-edit-breast-${side}`}
+                      className={cn(
+                        'inline-flex h-8 items-center justify-center rounded-lg px-3.5 text-xs font-semibold transition-colors',
+                        isSelected
+                          ? 'bg-accent-terracotta text-white shadow-sm'
+                          : 'text-brand-slate hover:text-brand-navy',
+                      )}
+                    >
+                      {breastLabel(side)} ({breastShortLabel(side)})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {isFeeding && (
             <div className="rounded-xl border border-gray-200 bg-gray-50/60">
               <button
                 type="button"
@@ -574,61 +702,109 @@ export function EditSessionModal({ entry, onClose }: EditSessionModalProps) {
                 >
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
-                      <Label htmlFor="edit-baby-breast-minutes" className="text-xs">
-                        Time on breast (min)
+                      <Label htmlFor="edit-baby-left-breast-minutes" className="text-xs">
+                        Left breast (min)
                       </Label>
                       <ShadcnInput
-                        id="edit-baby-breast-minutes"
+                        id="edit-baby-left-breast-minutes"
                         type="number"
                         inputMode="numeric"
                         min="0"
                         step="1"
-                        value={breastMinutes}
+                        value={leftBreastMinutes}
                         placeholder="Optional"
                         onChange={(e) => {
-                          setBreastMinutes(e.target.value);
-                          if (breastMinutesError) setBreastMinutesError(undefined);
+                          setLeftBreastMinutes(e.target.value);
+                          if (leftBreastMinutesError) setLeftBreastMinutesError(undefined);
                         }}
-                        data-testid="baby-edit-breast-minutes"
+                        data-testid="baby-edit-left-breast-minutes"
                         className={cn(
-                          breastMinutesError && 'border-red-500 focus-visible:ring-red-500',
+                          leftBreastMinutesError && 'border-red-500 focus-visible:ring-red-500',
                         )}
                       />
-                      {breastMinutesError && (
-                        <p className="text-xs text-red-600">{breastMinutesError}</p>
+                      {leftBreastMinutesError && (
+                        <p className="text-xs text-red-600">{leftBreastMinutesError}</p>
                       )}
                     </div>
 
                     <div className="space-y-1.5">
-                      <Label htmlFor="edit-baby-breast-volume" className="text-xs">
-                        Breast volume
+                      <Label htmlFor="edit-baby-right-breast-minutes" className="text-xs">
+                        Right breast (min)
                       </Label>
-                      <div className="relative">
-                        <ShadcnInput
-                          id="edit-baby-breast-volume"
-                          type="text"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          value={breastVolume}
-                          placeholder="Optional"
-                          onChange={(e) => {
-                            setBreastVolume(e.target.value);
-                            if (breastVolumeError) setBreastVolumeError(undefined);
-                          }}
-                          data-testid="baby-edit-breast-volume"
-                          className={cn(
-                            'pr-10',
-                            breastVolumeError && 'border-red-500 focus-visible:ring-red-500',
-                          )}
-                        />
-                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-brand-slate">
-                          {unitLabel(unit)}
-                        </span>
-                      </div>
-                      {breastVolumeError && (
-                        <p className="text-xs text-red-600">{breastVolumeError}</p>
+                      <ShadcnInput
+                        id="edit-baby-right-breast-minutes"
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        step="1"
+                        value={rightBreastMinutes}
+                        placeholder="Optional"
+                        onChange={(e) => {
+                          setRightBreastMinutes(e.target.value);
+                          if (rightBreastMinutesError) setRightBreastMinutesError(undefined);
+                        }}
+                        data-testid="baby-edit-right-breast-minutes"
+                        className={cn(
+                          rightBreastMinutesError && 'border-red-500 focus-visible:ring-red-500',
+                        )}
+                      />
+                      {rightBreastMinutesError && (
+                        <p className="text-xs text-red-600">{rightBreastMinutesError}</p>
                       )}
                     </div>
+                  </div>
+
+                  {legacyBreastMinutes != null &&
+                    !leftBreastMinutes.trim() &&
+                    !rightBreastMinutes.trim() && (
+                      <div
+                        data-testid="baby-edit-legacy-breast-minutes"
+                        className="flex items-center justify-between gap-2 text-xs text-brand-slate"
+                      >
+                        <span>
+                          Previously logged: {legacyBreastMinutes}m total on breast (enter L/R above
+                          to split)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLegacyBreastMinutes(null)}
+                          data-testid="baby-edit-clear-legacy-breast-minutes"
+                          className="shrink-0 font-medium text-brand-navy hover:text-accent-terracotta transition-colors"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-baby-breast-volume" className="text-xs">
+                      Breast volume
+                    </Label>
+                    <div className="relative">
+                      <ShadcnInput
+                        id="edit-baby-breast-volume"
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        value={breastVolume}
+                        placeholder="Optional"
+                        onChange={(e) => {
+                          setBreastVolume(e.target.value);
+                          if (breastVolumeError) setBreastVolumeError(undefined);
+                        }}
+                        data-testid="baby-edit-breast-volume"
+                        className={cn(
+                          'pr-10',
+                          breastVolumeError && 'border-red-500 focus-visible:ring-red-500',
+                        )}
+                      />
+                      <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-brand-slate">
+                        {unitLabel(unit)}
+                      </span>
+                    </div>
+                    {breastVolumeError && (
+                      <p className="text-xs text-red-600">{breastVolumeError}</p>
+                    )}
                   </div>
 
                   {liveFeedTotalPreview && (

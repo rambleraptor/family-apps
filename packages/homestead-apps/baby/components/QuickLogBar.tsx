@@ -24,14 +24,17 @@ import {
   useCreatePumpingSession,
 } from '../hooks/useBabyMutations';
 import { usePreferredUnit } from '../hooks/usePreferredUnit';
-import type { BabyLogKind } from '../types';
+import type { BabyLogKind, BreastSide } from '../types';
 import {
+  breastLabel,
+  breastShortLabel,
   formatCompactTime,
   formatVolume,
   fromLocalDateTimeInput,
   ozToMl,
   toLocalDateTimeInput,
   unitLabel,
+  type NextBreastRecommendation,
 } from '../utils/schedule';
 
 export interface QuickLogBarProps {
@@ -41,6 +44,8 @@ export interface QuickLogBarProps {
   variant?: 'full' | 'compact';
   /** Prefix for `data-testid` attributes so widget and page stay distinct. */
   testIdPrefix?: string;
+  /** Recommended next starting breast based on the most recent breast-tracked feed. */
+  nextBreast?: NextBreastRecommendation | null;
 }
 
 const NUDGE_OPTIONS = [
@@ -56,6 +61,7 @@ export function QuickLogBar({
   mode,
   variant = 'full',
   testIdPrefix = 'baby-quick',
+  nextBreast = null,
 }: QuickLogBarProps) {
   const createFeeding = useCreateFeedingSession();
   const createPumping = useCreatePumpingSession();
@@ -67,6 +73,7 @@ export function QuickLogBar({
   const [volume, setVolume] = useState('');
   // `null` means "use current time at submit"; a string holds a local `YYYY-MM-DDTHH:mm`.
   const [customTime, setCustomTime] = useState<string | null>(null);
+  const [selectedBreast, setSelectedBreast] = useState<BreastSide | null>(null);
   const [showTimePicker, setShowTimePicker] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -74,6 +81,9 @@ export function QuickLogBar({
   const hasActiveFeedTimer = isFeeding && feedTimer.timer !== null;
   const isTimerRunning = isFeeding && feedTimer.isRunning;
   const isTimerStopped = isFeeding && feedTimer.isStopped;
+  const activeBreast: BreastSide | null = hasActiveFeedTimer
+    ? feedTimer.timer!.startingBreast
+    : selectedBreast;
 
   const customTimeIso = customTime ? fromLocalDateTimeInput(customTime) : null;
   const effectiveStartIso = hasActiveFeedTimer
@@ -124,10 +134,12 @@ export function QuickLogBar({
 
   const handleStartTimer = () => {
     const initialStart = customTimeIso ? new Date(customTimeIso).getTime() : Date.now();
+    const initialBreast = selectedBreast;
     setCustomTime(null);
+    setSelectedBreast(null);
     setShowTimePicker(false);
     setValidationError(null);
-    feedTimer.start(initialStart);
+    feedTimer.start(initialStart, initialBreast);
   };
 
   const handleStopTimer = () => {
@@ -138,22 +150,47 @@ export function QuickLogBar({
 
   const handleClearTimer = () => {
     feedTimer.clear();
+    setSelectedBreast(null);
     setShowTimePicker(false);
     setValidationError(null);
+  };
+
+  const handleSelectBreast = (side: BreastSide | null) => {
+    const next: BreastSide | null = side !== null && activeBreast === side ? null : side;
+    if (hasActiveFeedTimer) {
+      feedTimer.setStartingBreast(next);
+    } else {
+      setSelectedBreast(next);
+    }
+    if (validationError) setValidationError(null);
+  };
+
+  const handleApplyNextBreast = () => {
+    if (!nextBreast) return;
+    if (hasActiveFeedTimer) {
+      feedTimer.setStartingBreast(nextBreast.nextSide);
+    } else {
+      setSelectedBreast(nextBreast.nextSide);
+    }
+    if (validationError) setValidationError(null);
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = volume.trim();
-    if (!trimmed) {
+    const isBreastOnlyEmptyVol = isFeeding && !trimmed && activeBreast !== null;
+    if (!trimmed && !isBreastOnlyEmptyVol) {
       setValidationError(`Enter volume in ${unitLabel(unit)}`);
       volumeInputRef.current?.focus();
       return;
     }
 
-    const isPendingPlaceholder = trimmed === '00';
-    const parsedVolume = Number(trimmed);
-    if (!DECIMAL_INPUT_RE.test(trimmed) || !Number.isFinite(parsedVolume) || parsedVolume < 0) {
+    const isPendingPlaceholder = !isBreastOnlyEmptyVol && trimmed === '00';
+    const parsedVolume = isBreastOnlyEmptyVol ? 0 : Number(trimmed);
+    if (
+      !isBreastOnlyEmptyVol &&
+      (!DECIMAL_INPUT_RE.test(trimmed) || !Number.isFinite(parsedVolume) || parsedVolume < 0)
+    ) {
       setValidationError('Enter a valid non-negative number');
       volumeInputRef.current?.focus();
       return;
@@ -179,26 +216,31 @@ export function QuickLogBar({
 
     const volumePayload = isPendingPlaceholder
       ? { unit: 'ml' as const, volume_ml: 0, volume_status: 'pending' as const }
-      : unit === 'oz'
-        ? {
-            unit: 'oz' as const,
-            volume_oz: parsedVolume,
-            volume_ml: ozToMl(parsedVolume),
-            volume_status: 'recorded' as const,
-          }
-        : {
-            unit: 'ml' as const,
-            volume_ml: parsedVolume,
-            volume_status: 'recorded' as const,
-          };
+      : isBreastOnlyEmptyVol
+        ? { unit: 'ml' as const, volume_ml: 0, volume_status: 'recorded' as const }
+        : unit === 'oz'
+          ? {
+              unit: 'oz' as const,
+              volume_oz: parsedVolume,
+              volume_ml: ozToMl(parsedVolume),
+              volume_status: 'recorded' as const,
+            }
+          : {
+              unit: 'ml' as const,
+              volume_ml: parsedVolume,
+              volume_status: 'recorded' as const,
+            };
 
     setValidationError(null);
     const submittedVolume = volume;
     const submittedCustomTime = customTime;
+    const submittedBreast = selectedBreast;
+    const breastToSave = isFeeding ? activeBreast : null;
     // Clear immediately alongside the optimistic update so switching tabs and
     // typing a new volume before the network request settles cannot be wiped.
     setVolume('');
     setCustomTime(null);
+    setSelectedBreast(null);
     setShowTimePicker(false);
 
     try {
@@ -207,6 +249,7 @@ export function QuickLogBar({
           fed_at: timestamp,
           ...volumePayload,
           ...(durationMinutes !== undefined ? { duration_minutes: durationMinutes } : {}),
+          ...(breastToSave ? { starting_breast: breastToSave } : {}),
         });
         if (hasActiveFeedTimer) {
           feedTimer.clear();
@@ -218,12 +261,15 @@ export function QuickLogBar({
         });
       }
       const noun = isFeeding ? 'feed' : 'pump';
+      const breastTag = breastToSave ? ` (started ${breastShortLabel(breastToSave)})` : '';
       toast.success(
         isPendingPlaceholder
-          ? `Saved ${noun} start (${formatCompactTime(timestamp)}) — tap later to add volume`
-          : `Logged ${formatVolume(parsedVolume)} ${unitLabel(unit)} ${noun} at ${formatCompactTime(
-              timestamp,
-            )}`,
+          ? `Saved ${noun} start${breastTag} (${formatCompactTime(timestamp)}) — tap later to add volume`
+          : isBreastOnlyEmptyVol
+            ? `Logged feed${breastTag} at ${formatCompactTime(timestamp)}`
+            : `Logged ${formatVolume(parsedVolume)} ${unitLabel(unit)} ${noun}${breastTag} at ${formatCompactTime(
+                timestamp,
+              )}`,
       );
       if (variant === 'full') {
         volumeInputRef.current?.focus();
@@ -231,6 +277,7 @@ export function QuickLogBar({
     } catch {
       setVolume((cur) => (cur === '' ? submittedVolume : cur));
       setCustomTime((cur) => (cur === null ? submittedCustomTime : cur));
+      setSelectedBreast((cur) => (cur === null ? submittedBreast : cur));
       // Failure toast is handled globally by MutationCache (queryClient.ts).
     }
   };
@@ -313,6 +360,7 @@ export function QuickLogBar({
                 <span>
                   Started {formatCompactTime(effectiveStartIso!)}
                   {stoppedDurationMins !== undefined ? ` · ${stoppedDurationMins}m` : ''}
+                  {activeBreast ? ` · ${breastShortLabel(activeBreast)}` : ''}
                 </span>
               </button>
 
@@ -432,6 +480,90 @@ export function QuickLogBar({
             </Button>
           </div>
         </>
+      )}
+
+      {isFeeding && (
+        <div
+          data-testid={`${testIdPrefix}-breast-row`}
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-brand-slate">Start side</span>
+            <div
+              role="group"
+              aria-label="Starting breast"
+              className="inline-flex rounded-xl border border-gray-200 bg-gray-50 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => handleSelectBreast(null)}
+                aria-pressed={activeBreast === null}
+                aria-label="No starting breast"
+                title="Leave starting breast unset"
+                data-testid={`${testIdPrefix}-breast-none`}
+                className={cn(
+                  'inline-flex items-center justify-center rounded-lg px-2.5 text-xs font-medium transition-colors',
+                  isCompact ? 'h-7' : 'h-8',
+                  activeBreast === null
+                    ? 'bg-white text-brand-navy shadow-sm'
+                    : 'text-brand-slate hover:text-brand-navy',
+                )}
+              >
+                None
+              </button>
+              {(['left', 'right'] as const).map((side) => {
+                const isSelected = activeBreast === side;
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => handleSelectBreast(side)}
+                    aria-pressed={isSelected}
+                    aria-label={`Started on ${side} breast`}
+                    title={
+                      isSelected
+                        ? `Started on ${side} (tap to unset)`
+                        : `Started on ${side}`
+                    }
+                    data-testid={`${testIdPrefix}-breast-${side}`}
+                    className={cn(
+                      'inline-flex items-center justify-center rounded-lg px-3 text-xs font-semibold transition-colors',
+                      isCompact ? 'h-7 min-w-[36px]' : 'h-8 min-w-[42px]',
+                      isSelected
+                        ? 'bg-accent-terracotta text-white shadow-sm'
+                        : 'text-brand-slate hover:text-brand-navy',
+                    )}
+                  >
+                    {breastShortLabel(side)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {nextBreast && (
+            <button
+              type="button"
+              onClick={handleApplyNextBreast}
+              data-testid={`${testIdPrefix}-next-breast`}
+              aria-label={`Start next on ${breastLabel(nextBreast.nextSide)} (last started on ${breastLabel(nextBreast.lastSide)})`}
+              title={`Last feed started on ${breastLabel(nextBreast.lastSide).toLowerCase()} (${formatCompactTime(nextBreast.lastAt)}) — tap to select ${breastLabel(nextBreast.nextSide).toLowerCase()}`}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                activeBreast === nextBreast.nextSide
+                  ? 'border-accent-terracotta/40 bg-accent-terracotta/15 text-accent-terracotta'
+                  : 'border-accent-terracotta/25 bg-accent-terracotta/[0.08] text-accent-terracotta hover:bg-accent-terracotta/15',
+              )}
+            >
+              <span className="font-semibold">Next: {breastLabel(nextBreast.nextSide)}</span>
+              {!isCompact && (
+                <span className="text-[11px] font-normal text-brand-slate">
+                  (last {breastShortLabel(nextBreast.lastSide)})
+                </span>
+              )}
+            </button>
+          )}
+        </div>
       )}
 
       {validationError && (

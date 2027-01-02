@@ -118,7 +118,21 @@ export const babyResources: ResourceDefinition[] = [
       breast_minutes: {
         type: 'number',
         minimum: 0,
-        description: 'Optional minutes spent nursing on the breast during this feeding session.',
+        deprecated: true,
+        description:
+          'Legacy total minutes spent nursing on the breast. Use `left_breast_minutes` and `right_breast_minutes` instead.',
+      },
+      left_breast_minutes: {
+        type: 'number',
+        minimum: 0,
+        description:
+          'Optional minutes spent nursing on the left breast during this feeding session.',
+      },
+      right_breast_minutes: {
+        type: 'number',
+        minimum: 0,
+        description:
+          'Optional minutes spent nursing on the right breast during this feeding session.',
       },
       breast_volume_ml: {
         type: 'number',
@@ -133,6 +147,13 @@ export const babyResources: ResourceDefinition[] = [
         minimum: 0,
         description:
           'Optional exact portion of the feed volume from the breast in fluid ounces when `unit` is "oz".',
+      },
+      starting_breast: {
+        type: 'string',
+        enum: ['left', 'right'],
+        description:
+          'Optional breast started on during this feeding session ("left" or "right"). ' +
+          'Used to indicate which side to start on next (the opposite side).',
       },
       notes: {
         type: 'string',
@@ -232,6 +253,13 @@ export const babyResources: ResourceDefinition[] = [
         description:
           'Optional UTC RFC 3339 instant when a feeding timer was stopped (awaiting volume entry). ' +
           'Null or omitted while the timer is still running.',
+      },
+      starting_breast: {
+        type: 'string',
+        enum: ['left', 'right'],
+        description:
+          'Optional breast started on for an active feeding timer ("left" or "right"). ' +
+          'Carried into the created feeding session when logged.',
       },
       created_by: { type: 'string', reference: { resource: 'user' } },
     },

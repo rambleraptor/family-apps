@@ -23,7 +23,10 @@ import {
 } from '../hooks/useBabySessions';
 import type { BabyLogEntry, BabyLogKind } from '../types';
 import {
+  breastLabel,
+  breastShortLabel,
   feedingToEntry,
+  formatBreastTime,
   formatCompactTime,
   formatDayBreakout,
   formatDayTotal,
@@ -43,6 +46,7 @@ import {
   groupTummyTimeByDay,
   latestEntry,
   localDateKey,
+  nextStartingBreast,
   pumpingToEntry,
   unitLabel,
   volumeBandMeta,
@@ -98,6 +102,7 @@ export function BabyHome() {
 
   const lastFeed = useMemo(() => latestEntry(feedEntries), [feedEntries]);
   const lastPump = useMemo(() => latestEntry(pumpEntries), [pumpEntries]);
+  const nextBreast = useMemo(() => nextStartingBreast(feedEntries), [feedEntries]);
 
   const pendingFeeds = useMemo(
     () => feedEntries.filter((e) => e.volumeStatus === 'pending'),
@@ -401,7 +406,12 @@ export function BabyHome() {
         )}
 
         <div className="print:hidden">
-          <QuickLogBar mode={mode} variant="full" testIdPrefix="baby-quick" />
+          <QuickLogBar
+            mode={mode}
+            variant="full"
+            testIdPrefix="baby-quick"
+            nextBreast={mode === 'feeding' ? nextBreast : null}
+          />
         </div>
       </section>
 
@@ -516,14 +526,24 @@ export function BabyHome() {
                     const isPending = entry.volumeStatus === 'pending';
                     const isUnknown = entry.volumeStatus === 'unknown';
                     const hasBreastVol = !isPending && !isUnknown && entry.breastDisplayVolume > 0;
-                    const hasBreastTime =
-                      entry.breast_minutes != null && entry.breast_minutes > 0;
+                    const breastTimeLabel = formatBreastTime(entry);
+                    const hasBreastTime = breastTimeLabel !== null;
+                    const hasSplitBreastTime =
+                      (entry.left_breast_minutes != null && entry.left_breast_minutes > 0) ||
+                      (entry.right_breast_minutes != null && entry.right_breast_minutes > 0);
                     const isBreastTimeOnly =
                       !isPending && !isUnknown && entry.displayVolume === 0 && hasBreastTime;
+                    const isBreastSideOnly =
+                      !isPending &&
+                      !isUnknown &&
+                      entry.displayVolume === 0 &&
+                      !hasBreastTime &&
+                      entry.starting_breast != null;
                     const showUnitOnChip =
                       !isPending &&
                       !isUnknown &&
                       !isBreastTimeOnly &&
+                      !isBreastSideOnly &&
                       (entry.unit === 'oz' || (day.hasMl && day.hasOz));
                     const breastTooltipParts: string[] = [];
                     if (hasBreastVol) {
@@ -537,8 +557,15 @@ export function BabyHome() {
                           : 'breast',
                       );
                     }
-                    if (hasBreastTime) {
-                      breastTooltipParts.push(`${entry.breast_minutes}m on breast`);
+                    if (breastTimeLabel) {
+                      breastTooltipParts.push(
+                        hasSplitBreastTime
+                          ? `${breastTimeLabel} on breast`
+                          : `${entry.breast_minutes}m on breast`,
+                      );
+                    }
+                    if (entry.starting_breast) {
+                      breastTooltipParts.push(`started ${breastShortLabel(entry.starting_breast)}`);
                     }
                     const breastTooltip =
                       breastTooltipParts.length > 0 ? ` (${breastTooltipParts.join(', ')})` : '';
@@ -584,12 +611,25 @@ export function BabyHome() {
                         ) : isUnknown ? (
                           <span className="font-display font-medium text-brand-slate">—</span>
                         ) : isBreastTimeOnly ? (
-                          <>
+                          hasSplitBreastTime ? (
                             <span className="font-display font-semibold text-brand-navy">
-                              {entry.breast_minutes}m
+                              {breastTimeLabel}
                             </span>
-                            <span className="text-[11px] text-brand-slate">breast</span>
-                          </>
+                          ) : (
+                            <>
+                              <span className="font-display font-semibold text-brand-navy">
+                                {entry.breast_minutes}m
+                              </span>
+                              <span className="text-[11px] text-brand-slate">breast</span>
+                            </>
+                          )
+                        ) : isBreastSideOnly ? (
+                          <span
+                            className="rounded bg-accent-terracotta/15 px-1.5 text-xs font-display font-bold text-accent-terracotta"
+                            aria-label={`Started on ${breastLabel(entry.starting_breast!).toLowerCase()} breast`}
+                          >
+                            {breastShortLabel(entry.starting_breast!)}
+                          </span>
                         ) : (
                           <span className="font-display font-semibold text-brand-navy">
                             {formatVolume(entry.displayVolume)}
@@ -598,6 +638,14 @@ export function BabyHome() {
                                 {unitLabel(entry.unit)}
                               </span>
                             )}
+                          </span>
+                        )}
+                        {entry.starting_breast && !isBreastSideOnly && (
+                          <span
+                            className="rounded bg-accent-terracotta/15 px-1 text-[11px] font-semibold text-accent-terracotta"
+                            aria-label={`Started on ${breastLabel(entry.starting_breast).toLowerCase()} breast`}
+                          >
+                            {breastShortLabel(entry.starting_breast)}
                           </span>
                         )}
                         {hasBreastVol && (
@@ -610,9 +658,7 @@ export function BabyHome() {
                           </span>
                         )}
                         {hasBreastTime && !isBreastTimeOnly && (
-                          <span className="text-[11px] text-brand-slate">
-                            {entry.breast_minutes}m breast
-                          </span>
+                          <span className="text-[11px] text-brand-slate">{breastTimeLabel}</span>
                         )}
                         {entry.duration_minutes != null &&
                           entry.duration_minutes > 0 &&

@@ -12,7 +12,9 @@ import { cn } from '@rambleraptor/homestead-core/shared/lib/utils';
 import { useFeedingSessions, usePumpingSessions } from '../hooks/useBabySessions';
 import type { BabyLogKind } from '../types';
 import {
+  breastShortLabel,
   feedingToEntry,
+  formatBreastTime,
   formatCompactTime,
   formatDayTotal,
   formatElapsedSince,
@@ -20,6 +22,7 @@ import {
   groupEntriesByDay,
   latestEntry,
   localDateKey,
+  nextStartingBreast,
   pumpingToEntry,
 } from '../utils/schedule';
 import { QuickLogBar } from './QuickLogBar';
@@ -60,6 +63,7 @@ export function BabyWidget() {
     () => latestEntry(mode === 'feeding' ? feedEntries : pumpEntries),
     [mode, feedEntries, pumpEntries],
   );
+  const nextBreast = useMemo(() => nextStartingBreast(feedEntries), [feedEntries]);
 
   const isLoading = feedingQuery.isLoading && pumpingQuery.isLoading;
   const activeQuery = mode === 'feeding' ? feedingQuery : pumpingQuery;
@@ -139,13 +143,26 @@ export function BabyWidget() {
             )}
           </div>
 
-          <QuickLogBar mode={mode} variant="compact" testIdPrefix="baby-widget-quick" />
+          <QuickLogBar
+            mode={mode}
+            variant="compact"
+            testIdPrefix="baby-widget-quick"
+            nextBreast={mode === 'feeding' ? nextBreast : null}
+          />
 
           {recentToday.length > 0 && (
             <div className="flex flex-wrap gap-1.5" data-testid="baby-widget-recent">
               {recentToday.map((e) => {
                 const isPending = e.volumeStatus === 'pending';
                 const isUnknown = e.volumeStatus === 'unknown';
+                const breastTimeLabel = formatBreastTime(e);
+                const hasBreastTime = breastTimeLabel !== null;
+                const isBreastSideOnly =
+                  !isPending &&
+                  !isUnknown &&
+                  e.displayVolume === 0 &&
+                  !hasBreastTime &&
+                  e.starting_breast != null;
                 return (
                   <span
                     key={e.id}
@@ -159,15 +176,27 @@ export function BabyWidget() {
                     <span className={isPending ? 'text-amber-800' : 'text-brand-slate'}>
                       {formatCompactTime(e.at)}
                     </span>
-                    <span className="font-semibold">
+                    <span
+                      className={cn(
+                        'font-semibold',
+                        isBreastSideOnly && 'text-accent-terracotta',
+                      )}
+                    >
                       {isPending
                         ? '?'
                         : isUnknown
                           ? '—'
-                          : e.displayVolume === 0 && e.breast_minutes != null && e.breast_minutes > 0
-                            ? `${e.breast_minutes}m breast`
-                            : `${formatVolume(e.displayVolume)}${e.unit === 'oz' ? ' oz' : ''}`}
+                          : e.displayVolume === 0 && hasBreastTime
+                            ? breastTimeLabel
+                            : isBreastSideOnly
+                              ? breastShortLabel(e.starting_breast!)
+                              : `${formatVolume(e.displayVolume)}${e.unit === 'oz' ? ' oz' : ''}`}
                     </span>
+                    {e.starting_breast && !isBreastSideOnly && (
+                      <span className="font-semibold text-accent-terracotta">
+                        {breastShortLabel(e.starting_breast)}
+                      </span>
+                    )}
                   </span>
                 );
               })}

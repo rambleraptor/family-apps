@@ -7,7 +7,7 @@
  */
 
 import type { Driver, Locator } from '../../../homestead-test-harness/driver/Driver';
-import type { BabyLogKind } from '../types';
+import type { BabyLogKind, BreastSide } from '../types';
 
 export class BabyPage {
   constructor(readonly driver: Driver) {}
@@ -37,10 +37,28 @@ export class BabyPage {
     await this.expect(this.driver.getByTestId('baby-quick-unit-toggle')).toHaveText(label);
   }
 
-  async quickLog(volumeMl: number | string, opts?: { nudgeMinutes?: 5 | 10 | 15 | 30 }) {
+  async selectStartingBreast(side: BreastSide | null) {
+    await this.driver.getByTestId(`baby-quick-breast-${side ?? 'none'}`).click();
+  }
+
+  async expectNextBreast(text: string | RegExp) {
+    await this.expect(this.driver.getByTestId('baby-quick-next-breast')).toContainText(text);
+  }
+
+  async expectNoNextBreast() {
+    await this.expect(this.driver.getByTestId('baby-quick-next-breast')).not.toBeVisible();
+  }
+
+  async quickLog(
+    volumeMl: number | string,
+    opts?: { nudgeMinutes?: 5 | 10 | 15 | 30; startingBreast?: BreastSide },
+  ) {
     if (opts?.nudgeMinutes) {
       await this.driver.getByTestId('baby-quick-time-toggle').click();
       await this.driver.getByTestId(`baby-quick-nudge-${opts.nudgeMinutes}`).click();
+    }
+    if (opts?.startingBreast) {
+      await this.selectStartingBreast(opts.startingBreast);
     }
 
     await this.driver.getByTestId('baby-quick-volume').fill(String(volumeMl));

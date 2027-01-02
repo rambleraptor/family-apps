@@ -37,9 +37,15 @@ export const babyApp: AppConfig = {
         '(0 mL / 0 oz), store `volume_ml: 0` and `volume_status: "recorded"`. If they say ' +
         'they forgot the volume, store `volume_ml: 0` and `volume_status: "unknown"`.',
       'Feeding volumes default to bottle. If someone also reports time on the breast or a ' +
-        'breast vs. bottle volume split (e.g. weighted feed), store `breast_minutes`, keep ' +
+        'breast vs. bottle volume split (e.g. weighted feed), store `left_breast_minutes` and/or ' +
+        '`right_breast_minutes` for nursing time per side, keep ' +
         '`volume_ml` (and `volume_oz` when in oz) as the TOTAL volume (bottle + breast), and ' +
-        'set `breast_volume_ml` (and `breast_volume_oz` when in oz) to the breast portion.',
+        'set `breast_volume_ml` (and `breast_volume_oz` when in oz) to the breast portion. ' +
+        'If someone mentions which breast they started on, set `starting_breast` to `"left"` ' +
+        'or `"right"` (for a breast-only feed with no measured volume, set `volume_ml: 0`, ' +
+        '`volume_status: "recorded"`, and `starting_breast`). When asked which side to start ' +
+        'on next, recommend the opposite of the most recent `feeding-session` with ' +
+        '`starting_breast` set.',
       'Daily pumping goals are 8–12 sessions per 24-hour calendar day (midnight to midnight local ' +
         'time), with 750+ mL ideal, 350–500 mL borderline, and under 350 mL low.',
     ],

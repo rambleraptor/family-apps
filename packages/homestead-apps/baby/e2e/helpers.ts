@@ -26,8 +26,11 @@ export interface FeedingSessionRecord {
   volume_status?: 'recorded' | 'pending' | 'unknown';
   duration_minutes?: number;
   breast_minutes?: number;
+  left_breast_minutes?: number;
+  right_breast_minutes?: number;
   breast_volume_ml?: number;
   breast_volume_oz?: number;
+  starting_breast?: 'left' | 'right' | null;
   notes?: string;
 }
 
@@ -101,6 +104,7 @@ export interface BabyTimerRecord {
   kind: 'feeding' | 'tummy-time';
   started_at: string;
   stopped_at?: string | null;
+  starting_breast?: 'left' | 'right' | null;
 }
 
 export type BabyTimerSeed = Omit<BabyTimerRecord, 'id'>;

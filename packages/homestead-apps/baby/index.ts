@@ -11,6 +11,7 @@ export type {
   BabyTimerFormData,
   BabyTimerKind,
   BabyTimerUpdateData,
+  BreastSide,
   FeedingSession,
   FeedingSessionFormData,
   FeedingSessionUpdateData,

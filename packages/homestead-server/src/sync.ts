@@ -322,15 +322,42 @@ export function createSyncWorker(
       throw new Error(`failed to inspect worker ${SYNC_WORKER_ID}: ${existingRes.status}`);
     }
 
-    // 2. Register durable `after_*` hooks using exact collection keys
-    //    (including parent-qualified nested paths like `users/notes`).
+    // 2. Register (and reconcile) durable `after_*` hooks using exact collection
+    //    keys (including parent-qualified nested paths like `users/notes`).
+    //    Pre-Phase-4 hooks registered with wildcard `collection = "*"` must be
+    //    replaced so writes to unrelated collections (like `homestead-operations`)
+    //    do not trigger an invocation storm.
     const existingHooks = await backend
-      .json<{ results?: Array<{ id: string }> }>('/v1/hooks')
+      .json<{ results?: Array<{ id: string; collection?: string; event?: string }> }>('/v1/hooks?max_page_size=200')
       .catch(() => ({ results: [] }));
-    const existingHookIds = new Set((existingHooks.results ?? []).map((h) => h.id));
+    const existingById = new Map((existingHooks.results ?? []).map((h) => [h.id, h]));
 
     for (const route of routes) {
-      if (existingHookIds.has(route.hookId)) continue;
+      const expectedEvent = hookEventName(route.event);
+      const existing = existingById.get(route.hookId);
+      if (existing) {
+        if (existing.collection === route.expectedCollection && existing.event === expectedEvent) {
+          continue;
+        }
+        syncLog.info('reconciling drifted pull-worker hook', {
+          hookId: route.hookId,
+          fromCollection: existing.collection,
+          toCollection: route.expectedCollection,
+          fromEvent: existing.event,
+          toEvent: expectedEvent,
+        });
+        const delRes = await backend.rawFetch(`/v1/hooks/${encodeURIComponent(route.hookId)}`, {
+          method: 'DELETE',
+        });
+        if (!delRes.ok && delRes.status !== 404) {
+          syncLog.warn('failed to delete stale pull-worker hook', {
+            hookId: route.hookId,
+            status: delRes.status,
+            detail: await delRes.text().catch(() => ''),
+          });
+          continue;
+        }
+      }
       const res = await postHook(route, route.expectedCollection);
       if (!res.ok && res.status !== 409) {
         syncLog.warn('failed to register pull-worker hook', {

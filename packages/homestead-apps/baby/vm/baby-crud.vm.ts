@@ -372,15 +372,18 @@ describe('Baby Log CRUD', () => {
     expect(feed.volume_ml).toBe(60);
     expect(feed.breast_volume_ml ?? null).toBeNull();
     expect(feed.breast_minutes ?? null).toBeNull();
+    expect(feed.left_breast_minutes ?? null).toBeNull();
+    expect(feed.right_breast_minutes ?? null).toBeNull();
 
     // Open edit modal -> breastfeed details collapsed by default.
     await babyPage.openEditForSession(feed.id);
     await h.driver.expect(h.driver.getByTestId('baby-edit-breast-panel')).not.toBeVisible();
 
-    // Expand breastfeed details, enter 15m on breast + 30 mL breast volume alongside 60 mL bottle.
+    // Expand breastfeed details, enter 10m left + 5m right + 30 mL breast volume alongside 60 mL bottle.
     await h.driver.getByTestId('baby-edit-breast-toggle').click();
     await h.driver.expect(h.driver.getByTestId('baby-edit-breast-panel')).toBeVisible();
-    await h.driver.getByTestId('baby-edit-breast-minutes').fill('15');
+    await h.driver.getByTestId('baby-edit-left-breast-minutes').fill('10');
+    await h.driver.getByTestId('baby-edit-right-breast-minutes').fill('5');
     await h.driver.getByTestId('baby-edit-breast-volume').fill('30');
     await h.driver
       .expect(h.driver.getByTestId('baby-edit-total-preview'))
@@ -389,27 +392,48 @@ describe('Baby Log CRUD', () => {
     await h.driver.getByTestId('baby-edit-save').click();
     await h.driver.expect(h.driver.getByTestId('baby-edit-form')).not.toBeVisible();
 
-    // Total and daily breakout update to 90 mL (60 bottle + 30 breast + 15m on breast).
+    // Total and daily breakout update to 90 mL (60 bottle + 30 breast + 15m on breast (10m L, 5m R)).
     await babyPage.expectTodayTotal('feeding', '90 mL');
     await h.driver
       .expect(h.driver.getByTestId('baby-today-feeding-breakout'))
-      .toHaveText('Bottle 60 mL · Breast 30 mL · 15m on breast');
+      .toHaveText('Bottle 60 mL · Breast 30 mL · 15m on breast (10m L, 5m R)');
     await babyPage.expectSessionCell(feed.id, '90');
     await babyPage.expectSessionCell(feed.id, '60+30');
-    await babyPage.expectSessionCell(feed.id, '15m breast');
+    await babyPage.expectSessionCell(feed.id, '10m L · 5m R');
 
     const updated = await getFeedingSession(userToken, feed.id);
     expect(updated.volume_ml).toBe(90);
     expect(updated.breast_volume_ml).toBe(30);
+    expect(updated.left_breast_minutes).toBe(10);
+    expect(updated.right_breast_minutes).toBe(5);
     expect(updated.breast_minutes).toBe(15);
 
-    // Reopening auto-expands breastfeed details with bottle (60) and breast (30) separated.
+    // Reopening auto-expands breastfeed details with bottle (60), breast (30), left (10), and right (5).
     await babyPage.openEditForSession(feed.id);
     await h.driver.expect(h.driver.getByTestId('baby-edit-breast-panel')).toBeVisible();
     await h.driver.expect(h.driver.getByTestId('baby-edit-volume')).toHaveValue('60');
     await h.driver.expect(h.driver.getByTestId('baby-edit-breast-volume')).toHaveValue('30');
-    await h.driver.expect(h.driver.getByTestId('baby-edit-breast-minutes')).toHaveValue('15');
+    await h.driver.expect(h.driver.getByTestId('baby-edit-left-breast-minutes')).toHaveValue('10');
+    await h.driver.expect(h.driver.getByTestId('baby-edit-right-breast-minutes')).toHaveValue('5');
     await h.driver.getByTestId('baby-edit-cancel').click();
+
+    // Legacy feed with only breast_minutes (no L/R split) displays cleanly and can be split into L/R.
+    const legacy = await createFeedingSession(userToken, {
+      fed_at: new Date(Date.now() - 60_000).toISOString(),
+      volume_ml: 0,
+      breast_minutes: 12,
+    });
+    await h.driver.reload();
+    await babyPage.expectSessionCell(legacy.id, '12m');
+    await babyPage.openEditForSession(legacy.id);
+    await h.driver
+      .expect(h.driver.getByTestId('baby-edit-legacy-breast-minutes'))
+      .toContainText('12m total on breast');
+    await h.driver.getByTestId('baby-edit-left-breast-minutes').fill('7');
+    await h.driver.getByTestId('baby-edit-right-breast-minutes').fill('5');
+    await h.driver.getByTestId('baby-edit-save').click();
+    await h.driver.expect(h.driver.getByTestId('baby-edit-form')).not.toBeVisible();
+    await babyPage.expectSessionCell(legacy.id, '7m L · 5m R');
   });
 
   test('shares active feed and tummy time timers across household members', async () => {
@@ -556,5 +580,107 @@ describe('Baby Log CRUD', () => {
     await babyPage.goto();
     await h.driver.expect(h.driver.getByTestId('vitamin-d-today-done')).toBeVisible();
     await h.driver.expect(h.driver.getByTestId('vitamin-d-mark-today')).not.toBeVisible();
+  });
+
+  test('tracks starting breast (L/R) on feeds and shows the opposite side to start on next', async () => {
+    await babyPage.goto();
+
+    // No previous breast-tracked feed yet -> L/R controls visible on Feed, no Next cue yet.
+    await h.driver.expect(h.driver.getByTestId('baby-quick-breast-row')).toBeVisible();
+    await babyPage.expectNoNextBreast();
+
+    // Pump tab should not show starting-breast controls.
+    await babyPage.selectMode('pumping');
+    await h.driver.expect(h.driver.getByTestId('baby-quick-breast-row')).not.toBeVisible();
+    await babyPage.selectMode('feeding');
+
+    // Quick-log a 60 mL feed started on Left -> chip shows L, Next immediately recommends Right.
+    await babyPage.quickLog(60, { startingBreast: 'left' });
+    await babyPage.expectTodayTotal('feeding', '60 mL');
+    await babyPage.expectNextBreast(/Next: Right.*last L/);
+
+    let feeds = await listFeedingSessions(userToken);
+    expect(feeds).toHaveLength(1);
+    expect(feeds[0].starting_breast).toBe('left');
+    await babyPage.expectSessionCell(feeds[0].id, 'L');
+
+    // Bottle-only feed logged next (no L/R tapped) leaves starting_breast unset and keeps Next: Right.
+    await babyPage.quickLog(50);
+    await babyPage.expectTodayTotal('feeding', '110 mL');
+    await babyPage.expectNextBreast(/Next: Right.*last L/);
+
+    feeds = await listFeedingSessions(userToken);
+    const bottleFeed = feeds.find((f) => f.volume_ml === 50)!;
+    expect(bottleFeed.starting_breast ?? null).toBeNull();
+
+    // Tapping the Next: Right pill selects Right, and submitting with empty volume logs a breast-only feed.
+    await h.driver.getByTestId('baby-quick-next-breast').click();
+    await h.driver.getByTestId('baby-quick-submit').click();
+    await babyPage.expectTodayCount('feeding', '3 feeds');
+    await h.driver.expect(h.driver.getByTestId('baby-pending-banner')).not.toBeVisible();
+    await babyPage.expectNextBreast(/Next: Left.*last R/);
+
+    feeds = await listFeedingSessions(userToken);
+    const rightFeed = feeds.find((f) => f.starting_breast === 'right')!;
+    expect(rightFeed).toBeDefined();
+    expect(rightFeed.volume_ml).toBe(0);
+    expect(rightFeed.volume_status).toBe('recorded');
+    await babyPage.expectSessionCell(rightFeed.id, 'R');
+
+    // Edit modal lets you switch or clear the starting breast, updating the Next cue immediately.
+    await babyPage.openEditForSession(rightFeed.id);
+    await h.driver.getByTestId('baby-edit-breast-left').click();
+    await h.driver.getByTestId('baby-edit-save').click();
+    await h.driver.expect(h.driver.getByTestId('baby-edit-form')).not.toBeVisible();
+    await babyPage.expectNextBreast(/Next: Right.*last L/);
+    expect((await getFeedingSession(userToken, rightFeed.id)).starting_breast).toBe('left');
+
+    // Clearing the starting breast via the explicit None button updates the record and falls back to the earlier Left feed.
+    await babyPage.openEditForSession(rightFeed.id);
+    await h.driver.getByTestId('baby-edit-breast-none').click();
+    await h.driver.getByTestId('baby-edit-save').click();
+    await h.driver.expect(h.driver.getByTestId('baby-edit-form')).not.toBeVisible();
+    expect((await getFeedingSession(userToken, rightFeed.id)).starting_breast ?? null).toBeNull();
+    await babyPage.expectNextBreast(/Next: Right.*last L/);
+
+    // Selecting a side in QuickLogBar and clicking None unsets it before logging.
+    await babyPage.selectStartingBreast('left');
+    await babyPage.selectStartingBreast(null);
+    await babyPage.quickLog(45);
+    feeds = await listFeedingSessions(userToken);
+    const unsetFeed = feeds.find((f) => f.volume_ml === 45)!;
+    expect(unsetFeed.starting_breast ?? null).toBeNull();
+  });
+
+  test('carries starting breast through the shared feed stopwatch across reloads', async () => {
+    await babyPage.goto();
+
+    // Select Left before starting the stopwatch -> persists on the shared timer across reloads.
+    await babyPage.selectStartingBreast('left');
+    await babyPage.startFeedTimer();
+
+    await h.driver.reload();
+    await h.driver.expect(h.driver.getByTestId('baby-quick-timer-banner')).toBeVisible();
+    let timers = await listBabyTimers(userToken);
+    expect(timers).toHaveLength(1);
+    expect(timers[0].starting_breast).toBe('left');
+
+    // Can unset via None while running, then set to Right -> shows in stopped summary, saves on feed.
+    await babyPage.selectStartingBreast(null);
+    await babyPage.selectStartingBreast('right');
+    await babyPage.stopFeedTimer();
+    await h.driver.expect(h.driver.getByTestId('baby-quick-timer-summary')).toContainText('R');
+
+    // Log directly without typing a volume (breast-only timed feed).
+    await h.driver.getByTestId('baby-quick-submit').click();
+    await babyPage.expectNoFeedTimer();
+    await babyPage.expectNextBreast(/Next: Left.*last R/);
+
+    timers = await listBabyTimers(userToken);
+    expect(timers).toHaveLength(0);
+    const feeds = await listFeedingSessions(userToken);
+    expect(feeds).toHaveLength(1);
+    expect(feeds[0].starting_breast).toBe('right');
+    expect(feeds[0].volume_ml).toBe(0);
   });
 });

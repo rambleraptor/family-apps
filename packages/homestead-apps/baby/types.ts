@@ -4,6 +4,7 @@
 
 export type BabyLogKind = 'feeding' | 'pumping';
 export type BabyTimerKind = 'feeding' | 'tummy-time';
+export type BreastSide = 'left' | 'right';
 export type VolumeUnit = 'ml' | 'oz';
 export type VolumeStatus = 'recorded' | 'pending' | 'unknown';
 
@@ -15,6 +16,7 @@ export interface BabyTimer {
   kind: BabyTimerKind;
   started_at: string;
   stopped_at?: string | null;
+  starting_breast?: BreastSide | null;
   created_by?: string;
 }
 
@@ -22,11 +24,13 @@ export interface BabyTimerFormData {
   kind: BabyTimerKind;
   started_at: string;
   stopped_at?: string | null;
+  starting_breast?: BreastSide | null;
 }
 
 export interface BabyTimerUpdateData {
   started_at?: string;
   stopped_at?: string | null;
+  starting_breast?: BreastSide | null;
 }
 
 export interface PumpingSession {
@@ -73,8 +77,11 @@ export interface FeedingSession {
   volume_status?: VolumeStatus;
   duration_minutes?: number;
   breast_minutes?: number;
+  left_breast_minutes?: number;
+  right_breast_minutes?: number;
   breast_volume_ml?: number;
   breast_volume_oz?: number;
+  starting_breast?: BreastSide | null;
   notes?: string;
   created_by?: string;
 }
@@ -87,8 +94,11 @@ export interface FeedingSessionFormData {
   volume_status?: VolumeStatus;
   duration_minutes?: number;
   breast_minutes?: number;
+  left_breast_minutes?: number;
+  right_breast_minutes?: number;
   breast_volume_ml?: number;
   breast_volume_oz?: number;
+  starting_breast?: BreastSide | null;
   notes?: string;
 }
 
@@ -100,8 +110,11 @@ export interface FeedingSessionUpdateData {
   volume_status?: VolumeStatus;
   duration_minutes?: number | null;
   breast_minutes?: number | null;
+  left_breast_minutes?: number | null;
+  right_breast_minutes?: number | null;
   breast_volume_ml?: number | null;
   breast_volume_oz?: number | null;
+  starting_breast?: BreastSide | null;
   notes?: string | null;
 }
 
@@ -119,8 +132,14 @@ export interface BabyLogEntry {
   /** Whether volume is known, pending entry (entered as 00), or forgotten. */
   volumeStatus: VolumeStatus;
   duration_minutes?: number;
-  /** Optional minutes spent on the breast (feeding only). */
+  /** Optional total minutes spent on the breast (left + right, or legacy `breast_minutes`). */
   breast_minutes?: number;
+  /** Optional minutes spent on the left breast (feeding only). */
+  left_breast_minutes?: number;
+  /** Optional minutes spent on the right breast (feeding only). */
+  right_breast_minutes?: number;
+  /** True when only a legacy unsplit `breast_minutes` total was recorded on this row. */
+  hasLegacyBreastMinutes?: boolean;
   /** Portion of `volume_ml` from the breast (0 when bottle-only). */
   breastVolumeMl: number;
   /** Portion of `volume_ml` from the bottle (`volume_ml - breastVolumeMl`). */
@@ -129,6 +148,8 @@ export interface BabyLogEntry {
   breastDisplayVolume: number;
   /** Bottle volume in `unit` (`displayVolume - breastDisplayVolume`). */
   bottleDisplayVolume: number;
+  /** Optional breast started on during this feed (`left` or `right`). */
+  starting_breast?: BreastSide;
   notes?: string;
 }
 
@@ -217,8 +238,12 @@ export interface BabyDay<T extends BabyLogEntry = BabyLogEntry> {
   breastTotalMl: number;
   /** Whether any entry on this day recorded volume from the breast. */
   hasBreastVolume: boolean;
-  /** Sum of `breast_minutes` across entries on this day. */
+  /** Sum of `breast_minutes` across entries on this day (left + right + legacy). */
   breastMinutesTotal: number;
+  /** Sum of `left_breast_minutes` across entries on this day. */
+  leftBreastMinutesTotal: number;
+  /** Sum of `right_breast_minutes` across entries on this day. */
+  rightBreastMinutesTotal: number;
   /** Guideline band for the day's total volume (used for pumping). */
   band: VolumeBand;
 }
