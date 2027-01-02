@@ -8,12 +8,14 @@ import type { WidgetSummary } from '@rambleraptor/homestead-core/apps/types';
 import { useActiveFeedTimer } from './useActiveFeedTimer';
 import { useFeedingSessions, usePumpingSessions } from './useBabySessions';
 import {
+  breastShortLabel,
   feedingToEntry,
   formatDayTotal,
   formatElapsedSince,
   groupEntriesByDay,
   latestEntry,
   localDateKey,
+  nextStartingBreast,
   pumpingToEntry,
 } from '../utils/schedule';
 
@@ -28,8 +30,9 @@ export default function useBabySummary(): WidgetSummary | null | undefined {
 
   if (timer && isRunning) {
     const mins = Math.floor(elapsedMs / 60_000);
+    const side = timer.startingBreast ? ` · ${breastShortLabel(timer.startingBreast)}` : '';
     return {
-      headline: mins < 1 ? 'Feed in progress' : `Feed in progress (${mins}m)`,
+      headline: mins < 1 ? `Feed in progress${side}` : `Feed in progress${side} (${mins}m)`,
       urgent: true,
     };
   }
@@ -42,9 +45,14 @@ export default function useBabySummary(): WidgetSummary | null | undefined {
   const todayFeed = groupEntriesByDay(feedEntries).find((d) => d.dateKey === todayKey);
   const todayPump = groupEntriesByDay(pumpEntries).find((d) => d.dateKey === todayKey);
 
+  const nextBreast = nextStartingBreast(feedEntries);
+
   const parts: string[] = [];
   if (feedEntries.length > 0) {
     parts.push(`Fed ${formatDayTotal(todayFeed ?? null)} (${todayFeed?.entries.length ?? 0})`);
+  }
+  if (nextBreast) {
+    parts.push(`Next: ${breastShortLabel(nextBreast.nextSide)}`);
   }
   if (pumpEntries.length > 0) {
     parts.push(`Pumped ${formatDayTotal(todayPump ?? null)} (${todayPump?.entries.length ?? 0})`);

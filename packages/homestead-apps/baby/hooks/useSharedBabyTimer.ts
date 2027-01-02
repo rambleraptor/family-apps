@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@rambleraptor/homestead-core/api/queryClient';
-import type { BabyTimer, BabyTimerKind } from '../types';
+import type { BabyTimer, BabyTimerKind, BreastSide } from '../types';
+import { normalizeBreastSide } from '../utils/schedule';
 import {
   useCreateBabyTimer,
   useDeleteBabyTimer,
@@ -25,6 +26,8 @@ export interface ActiveBabyTimer {
   startedAt: number;
   /** Epoch milliseconds when stopped, or `null` while still running. */
   stoppedAt: number | null;
+  /** Optional starting breast side (`left` or `right`, feeding timer only). */
+  startingBreast: BreastSide | null;
 }
 
 const TIMERS_LIST_KEY = queryKeys.app('baby').resource('baby-timer').list();
@@ -34,7 +37,8 @@ function parseTimerRecord(record: BabyTimer): ActiveBabyTimer | null {
   if (!Number.isFinite(startedAt)) return null;
   const rawStopped = record.stopped_at ? Date.parse(record.stopped_at) : NaN;
   const stoppedAt = Number.isFinite(rawStopped) ? rawStopped : null;
-  return { id: record.id, startedAt, stoppedAt };
+  const startingBreast = normalizeBreastSide(record.starting_breast) ?? null;
+  return { id: record.id, startedAt, stoppedAt, startingBreast };
 }
 
 export function useSharedBabyTimer(kind: BabyTimerKind) {
@@ -66,20 +70,28 @@ export function useSharedBabyTimer(kind: BabyTimerKind) {
   }, [queryClient, kind]);
 
   const start = useCallback(
-    (startedAt: number = Date.now()) => {
+    (startedAt: number = Date.now(), startingBreast: BreastSide | null = null) => {
       const startedIso = new Date(startedAt).toISOString();
       setNowMs(Date.now());
       const existing = getMatching();
       if (existing.length > 0) {
         updateTimer.mutate({
           id: existing[0].id,
-          data: { started_at: startedIso, stopped_at: null },
+          data: {
+            started_at: startedIso,
+            stopped_at: null,
+            ...(kind === 'feeding' ? { starting_breast: startingBreast } : {}),
+          },
         });
         for (const extra of existing.slice(1)) {
           deleteTimer.mutate(extra.id);
         }
       } else {
-        createTimer.mutate({ kind, started_at: startedIso });
+        createTimer.mutate({
+          kind,
+          started_at: startedIso,
+          ...(kind === 'feeding' && startingBreast ? { starting_breast: startingBreast } : {}),
+        });
       }
     },
     [createTimer, deleteTimer, getMatching, kind, updateTimer],
@@ -118,6 +130,18 @@ export function useSharedBabyTimer(kind: BabyTimerKind) {
     [getMatching, updateTimer],
   );
 
+  const setStartingBreast = useCallback(
+    (startingBreast: BreastSide | null) => {
+      const [current] = getMatching();
+      if (!current) return;
+      updateTimer.mutate({
+        id: current.id,
+        data: { starting_breast: startingBreast },
+      });
+    },
+    [getMatching, updateTimer],
+  );
+
   const clear = useCallback(() => {
     for (const row of getMatching()) {
       deleteTimer.mutate(row.id);
@@ -135,6 +159,7 @@ export function useSharedBabyTimer(kind: BabyTimerKind) {
     stop,
     resume,
     setStartTime,
+    setStartingBreast,
     clear,
   };
 }

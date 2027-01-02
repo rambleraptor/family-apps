@@ -6,6 +6,7 @@ import {
 import type {
   BabyLogEntry,
   BabyLogKind,
+  BreastSide,
   FeedingSession,
   TummyTimeSession,
   VitaminDDose,
@@ -13,8 +14,11 @@ import type {
   VolumeUnit,
 } from '../types';
 import {
+  breastLabel,
+  breastShortLabel,
   dedupeVitaminDDoses,
   feedingToEntry,
+  formatBreastTime,
   formatCompactTime,
   formatDayBreakout,
   formatDayTotal,
@@ -32,6 +36,8 @@ import {
   groupTummyTimeByDay,
   latestEntry,
   localDateKey,
+  nextStartingBreast,
+  oppositeBreast,
   ozToMl,
   previousDateKey,
   toLocalDateTimeInput,
@@ -47,7 +53,7 @@ function makeEntry(
   kind: BabyLogKind = 'pumping',
   unit: VolumeUnit = 'ml',
   volumeStatus: VolumeStatus = 'recorded',
-  opts?: { breastVolume?: number; breastMinutes?: number },
+  opts?: { breastVolume?: number; breastMinutes?: number; startingBreast?: BreastSide },
 ): BabyLogEntry {
   const totalMl = volumeStatus === 'recorded' ? (unit === 'oz' ? ozToMl(volume) : volume) : 0;
   const breastDisplayVolume =
@@ -74,6 +80,7 @@ function makeEntry(
       volumeStatus === 'recorded'
         ? Math.max(0, Math.round((volume - breastDisplayVolume) * 100) / 100)
         : 0,
+    starting_breast: opts?.startingBreast,
   };
 }
 
@@ -382,5 +389,132 @@ describe('baby schedule helpers', () => {
     expect(summary).toContain('Vitamin D');
     expect(summary).toContain('12/24: Given (9:15A) — In bottle');
     expect(summary).toContain('12/23: Given');
+  });
+
+  it('recommends the opposite breast of the latest breast-tracked feed and skips bottle-only feeds', () => {
+    expect(oppositeBreast('left')).toBe('right');
+    expect(oppositeBreast('right')).toBe('left');
+    expect(breastShortLabel('left')).toBe('L');
+    expect(breastShortLabel('right')).toBe('R');
+    expect(breastLabel('left')).toBe('Left');
+    expect(breastLabel('right')).toBe('Right');
+
+    expect(nextStartingBreast([])).toBeNull();
+    expect(nextStartingBreast([makeEntry('b1', '2026-12-28T09:00:00', 60, 'feeding')])).toBeNull();
+
+    const feedL = makeEntry('f1', '2026-12-28T09:00:00', 60, 'feeding', 'ml', 'recorded', {
+      startingBreast: 'left',
+    });
+    const bottleLater = makeEntry('f2', '2026-12-28T12:00:00', 80, 'feeding');
+    expect(nextStartingBreast([feedL, bottleLater])).toEqual({
+      nextSide: 'right',
+      lastSide: 'left',
+      lastAt: feedL.at,
+    });
+
+    // Out-of-order / backfilled earlier feed must not override a later starting_breast.
+    const feedR = makeEntry('f3', '2026-12-28T15:00:00', 0, 'feeding', 'ml', 'recorded', {
+      startingBreast: 'right',
+    });
+    const backfilledEarlier = makeEntry(
+      'f0',
+      '2026-12-28T06:00:00',
+      50,
+      'feeding',
+      'ml',
+      'recorded',
+      { startingBreast: 'left' },
+    );
+    expect(nextStartingBreast([feedR, backfilledEarlier, feedL, bottleLater])).toEqual({
+      nextSide: 'left',
+      lastSide: 'right',
+      lastAt: feedR.at,
+    });
+
+    const iso = new Date('2026-12-28T18:00:00').toISOString();
+    const mapped = feedingToEntry({
+      id: 'm1',
+      path: 'feeding-sessions/m1',
+      create_time: iso,
+      update_time: iso,
+      fed_at: iso,
+      volume_ml: 0,
+      starting_breast: 'left',
+    });
+    expect(mapped.starting_breast).toBe('left');
+
+    const summary = formatLogSummary(
+      'Feeding Log',
+      'feed',
+      'feeds',
+      groupEntriesByDay([feedL, feedR]),
+    );
+    expect(summary).toContain('9A 60mL (started L)');
+    expect(summary).toContain('3P breast (started R)');
+  });
+
+  it('tracks left and right breast minutes separately while preserving legacy breast_minutes', () => {
+    const iso = new Date('2026-12-29T10:00:00').toISOString();
+    const splitSession: FeedingSession = {
+      id: 'lr1',
+      path: 'feeding-sessions/lr1',
+      create_time: iso,
+      update_time: iso,
+      fed_at: iso,
+      volume_ml: 90,
+      breast_volume_ml: 30,
+      left_breast_minutes: 10,
+      right_breast_minutes: 8,
+      starting_breast: 'left',
+    };
+    const splitEntry = feedingToEntry(splitSession);
+    expect(splitEntry.left_breast_minutes).toBe(10);
+    expect(splitEntry.right_breast_minutes).toBe(8);
+    expect(splitEntry.breast_minutes).toBe(18);
+    expect(splitEntry.hasLegacyBreastMinutes).toBe(false);
+    expect(formatBreastTime(splitEntry)).toBe('10m L · 8m R');
+
+    const leftOnlySession: FeedingSession = {
+      id: 'lr2',
+      path: 'feeding-sessions/lr2',
+      create_time: iso,
+      update_time: iso,
+      fed_at: new Date('2026-12-29T13:00:00').toISOString(),
+      volume_ml: 0,
+      left_breast_minutes: 12,
+    };
+    const leftOnlyEntry = feedingToEntry(leftOnlySession);
+    expect(formatBreastTime(leftOnlyEntry)).toBe('12m L');
+    expect(leftOnlyEntry.breast_minutes).toBe(12);
+
+    const legacySession: FeedingSession = {
+      id: 'leg1',
+      path: 'feeding-sessions/leg1',
+      create_time: iso,
+      update_time: iso,
+      fed_at: new Date('2026-12-28T08:00:00').toISOString(),
+      volume_ml: 0,
+      breast_minutes: 15,
+    };
+    const legacyEntry = feedingToEntry(legacySession);
+    expect(legacyEntry.hasLegacyBreastMinutes).toBe(true);
+    expect(formatBreastTime(legacyEntry)).toBe('15m breast');
+    expect(formatBreastTime({})).toBeNull();
+
+    const days = groupEntriesByDay([splitEntry, leftOnlyEntry]);
+    expect(days[0].leftBreastMinutesTotal).toBe(22);
+    expect(days[0].rightBreastMinutesTotal).toBe(8);
+    expect(days[0].breastMinutesTotal).toBe(30);
+    expect(formatDayBreakout(days[0])).toBe(
+      'Bottle 60 mL · Breast 30 mL · 30m on breast (22m L, 8m R)',
+    );
+
+    const leftOnlyDay = groupEntriesByDay([leftOnlyEntry]);
+    expect(formatDayBreakout(leftOnlyDay[0])).toBe('12m on breast (12m L)');
+
+    const summary = formatLogSummary('Feeding Log', 'feed', 'feeds', days);
+    expect(summary).toContain(
+      '12/29: 90 mL [Bottle 60 mL · Breast 30 mL · 30m on breast (22m L, 8m R)] (2 feeds) — 10A 90mL (60 bottle + 30 breast, 10m L · 8m R, started L), 1P breast (12m L)',
+    );
   });
 });

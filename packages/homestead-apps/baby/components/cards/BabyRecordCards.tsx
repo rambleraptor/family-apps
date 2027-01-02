@@ -20,6 +20,7 @@ import {
 } from '../../resources';
 import type {
   BabyTimer,
+  BreastSide,
   FeedingSession,
   PumpingSession,
   TummyTimeSession,
@@ -28,11 +29,14 @@ import type {
   VolumeUnit,
 } from '../../types';
 import {
+  breastShortLabel,
+  formatBreastTime,
   formatDurationSeconds,
   formatReadableTime,
   formatShortDate,
   formatVolume,
   localDateKey,
+  normalizeBreastSide,
   unitLabel,
 } from '../../utils/schedule';
 
@@ -44,8 +48,11 @@ function EntryCardBody({
   volumeStatus,
   durationMinutes,
   breastMinutes,
+  leftBreastMinutes,
+  rightBreastMinutes,
   bottleVolume,
   breastVolume,
+  startingBreast,
   notes,
   deleted,
   size,
@@ -57,8 +64,11 @@ function EntryCardBody({
   volumeStatus: VolumeStatus;
   durationMinutes?: number;
   breastMinutes?: number;
+  leftBreastMinutes?: number;
+  rightBreastMinutes?: number;
   bottleVolume?: number;
   breastVolume?: number;
+  startingBreast?: BreastSide;
   notes?: string;
   deleted: boolean;
   size: 'row' | 'card';
@@ -67,6 +77,14 @@ function EntryCardBody({
   const dateLabel = formatShortDate(localDateKey(at));
   const timeLabel = formatReadableTime(at);
   const label = kind === 'feeding' ? 'feed' : 'pump';
+  const breastTime = formatBreastTime({
+    left_breast_minutes: leftBreastMinutes,
+    right_breast_minutes: rightBreastMinutes,
+    breast_minutes: breastMinutes,
+  });
+  const hasSplitBreastTime =
+    (leftBreastMinutes != null && leftBreastMinutes > 0) ||
+    (rightBreastMinutes != null && rightBreastMinutes > 0);
   const details: string[] = [];
   if (volumeStatus === 'recorded' && breastVolume != null && breastVolume > 0) {
     if (bottleVolume != null && bottleVolume > 0) {
@@ -75,10 +93,13 @@ function EntryCardBody({
       details.push('breast');
     }
   }
-  if (breastMinutes != null && breastMinutes > 0) {
-    details.push(`${breastMinutes}m breast`);
+  if (breastTime) {
+    details.push(breastTime);
   }
-  if (durationMinutes != null && durationMinutes > 0 && !(breastMinutes && breastMinutes > 0)) {
+  if (startingBreast) {
+    details.push(`started ${breastShortLabel(startingBreast)}`);
+  }
+  if (durationMinutes != null && durationMinutes > 0 && !breastTime) {
     details.push(`${durationMinutes}m`);
   }
   const detailsLabel = details.length > 0 ? ` (${details.join(', ')})` : '';
@@ -87,9 +108,13 @@ function EntryCardBody({
       ? `${kind === 'feeding' ? 'Feed' : 'Pump'} start (needs volume)${detailsLabel}`
       : volumeStatus === 'unknown'
         ? `${kind === 'feeding' ? 'Feed' : 'Pump'} (volume forgotten)${detailsLabel}`
-        : kind === 'feeding' && volume === 0 && breastMinutes != null && breastMinutes > 0
-          ? `${breastMinutes}m breastfeed`
-          : `${formatVolume(volume)} ${unitLabel(unit)} ${label}${detailsLabel}`;
+        : kind === 'feeding' && volume === 0 && breastTime
+          ? hasSplitBreastTime
+            ? `Breastfeed${detailsLabel}`
+            : `${breastMinutes}m breastfeed${startingBreast ? ` (started ${breastShortLabel(startingBreast)})` : ''}`
+          : kind === 'feeding' && volume === 0 && startingBreast
+            ? `Breastfeed${detailsLabel}`
+            : `${formatVolume(volume)} ${unitLabel(unit)} ${label}${detailsLabel}`;
 
   return (
     <div className="min-w-0" data-testid={`${kind}-session-card`}>
@@ -177,8 +202,11 @@ export function FeedingSessionCard({ id, snapshot, size, parent }: RecordCardPro
       volumeStatus={volumeStatus}
       durationMinutes={record.duration_minutes}
       breastMinutes={record.breast_minutes}
+      leftBreastMinutes={record.left_breast_minutes}
+      rightBreastMinutes={record.right_breast_minutes}
       bottleVolume={bottleVolume}
       breastVolume={breastVolume}
+      startingBreast={normalizeBreastSide(record.starting_breast)}
       notes={record.notes}
       deleted={deleted}
       size={size}
@@ -318,6 +346,10 @@ export function BabyTimerCard({ id, snapshot, size, parent }: RecordCardProps) {
   const Icon = isFeeding ? Milk : Timer;
   const timeLabel = formatReadableTime(record.started_at);
   const statusLabel = record.stopped_at ? 'stopped' : 'running';
+  const timerBreast = isFeeding ? normalizeBreastSide(record.starting_breast) : undefined;
+  const timerMeta = timerBreast
+    ? `${breastShortLabel(timerBreast)}, ${statusLabel}`
+    : statusLabel;
 
   return (
     <div className="min-w-0" data-testid="baby-timer-card">
@@ -336,7 +368,7 @@ export function BabyTimerCard({ id, snapshot, size, parent }: RecordCardProps) {
             deleted && 'line-through text-muted-foreground',
           )}
         >
-          {isFeeding ? 'Feed timer' : 'Tummy time timer'} ({statusLabel}) · started {timeLabel}
+          {isFeeding ? 'Feed timer' : 'Tummy time timer'} ({timerMeta}) · started {timeLabel}
         </span>
       </div>
       {deleted && <p className="mt-0.5 text-xs text-muted-foreground">Cleared</p>}

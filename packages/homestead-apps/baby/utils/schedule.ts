@@ -13,6 +13,7 @@
 import type {
   BabyDay,
   BabyLogEntry,
+  BreastSide,
   FeedingSession,
   PumpingSession,
   TummyTimeDay,
@@ -42,6 +43,12 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+function positiveMinutes(value: number | null | undefined): number | undefined {
+  if (value == null || !Number.isFinite(value)) return undefined;
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : undefined;
+}
+
 /** Convert fluid ounces to milliliters (rounded to 0.1 mL) for canonical storage. */
 export function ozToMl(oz: number): number {
   return round1(oz * ML_PER_OZ);
@@ -50,6 +57,87 @@ export function ozToMl(oz: number): number {
 /** Display label for a unit (`mL` or `oz`). */
 export function unitLabel(unit: VolumeUnit): string {
   return unit === 'oz' ? 'oz' : 'mL';
+}
+
+/** Normalize an optional starting breast value to `'left' | 'right' | undefined`. */
+export function normalizeBreastSide(value: unknown): BreastSide | undefined {
+  return value === 'left' || value === 'right' ? value : undefined;
+}
+
+/** Opposite breast side (`left` ↔ `right`). */
+export function oppositeBreast(side: BreastSide): BreastSide {
+  return side === 'left' ? 'right' : 'left';
+}
+
+/** Compact single-letter label for a breast side (`L` or `R`). */
+export function breastShortLabel(side: BreastSide): 'L' | 'R' {
+  return side === 'left' ? 'L' : 'R';
+}
+
+/** Readable label for a breast side (`Left` or `Right`). */
+export function breastLabel(side: BreastSide): 'Left' | 'Right' {
+  return side === 'left' ? 'Left' : 'Right';
+}
+
+/**
+ * Format nursing time on breast concisely (`10m L · 8m R`, `10m L`, `8m R`, or
+ * `15m breast` for legacy rows without a left/right split). Returns `null` when
+ * no breast minutes were recorded.
+ */
+export function formatBreastTime(
+  entry: Pick<BabyLogEntry, 'left_breast_minutes' | 'right_breast_minutes' | 'breast_minutes'>,
+): string | null {
+  const left = positiveMinutes(entry.left_breast_minutes);
+  const right = positiveMinutes(entry.right_breast_minutes);
+  if (left != null || right != null) {
+    const parts: string[] = [];
+    if (left != null) parts.push(`${left}m L`);
+    if (right != null) parts.push(`${right}m R`);
+    return parts.join(' · ');
+  }
+  const total = positiveMinutes(entry.breast_minutes);
+  return total != null ? `${total}m breast` : null;
+}
+
+export interface NextBreastRecommendation {
+  /** Recommended side to start on next (opposite of `lastSide`). */
+  nextSide: BreastSide;
+  /** Side started on during the most recent feed that recorded a starting breast. */
+  lastSide: BreastSide;
+  /** ISO timestamp of that feed. */
+  lastAt: string;
+}
+
+/**
+ * Determine which breast to start on next — the opposite of the most recent
+ * feeding entry (by `at` timestamp) that recorded a `starting_breast`.
+ * Bottle-only feeds without a `starting_breast` are skipped so they don't erase
+ * the nursing alternation cue.
+ */
+export function nextStartingBreast(
+  entries: readonly Pick<BabyLogEntry, 'at' | 'starting_breast'>[],
+): NextBreastRecommendation | null {
+  let latestSide: BreastSide | null = null;
+  let latestAt = '';
+  let latestMs = -Infinity;
+
+  for (const entry of entries) {
+    const side = normalizeBreastSide(entry.starting_breast);
+    if (!side) continue;
+    const ms = new Date(entry.at).getTime();
+    if (!Number.isNaN(ms) && ms > latestMs) {
+      latestMs = ms;
+      latestSide = side;
+      latestAt = entry.at;
+    }
+  }
+
+  if (!latestSide) return null;
+  return {
+    nextSide: oppositeBreast(latestSide),
+    lastSide: latestSide,
+    lastAt: latestAt,
+  };
 }
 
 function resolveUnitAndDisplay(record: {
@@ -126,6 +214,14 @@ export function feedingToEntry(session: FeedingSession): BabyLogEntry {
   const bottleDisplayVolume =
     volumeStatus === 'recorded' ? Math.max(0, round2(displayVolume - breastDisplayVolume)) : 0;
 
+  const leftBreastMinutes = positiveMinutes(session.left_breast_minutes);
+  const rightBreastMinutes = positiveMinutes(session.right_breast_minutes);
+  const hasSplitMinutes = leftBreastMinutes != null || rightBreastMinutes != null;
+  const legacyBreastMinutes = !hasSplitMinutes ? positiveMinutes(session.breast_minutes) : undefined;
+  const totalBreastMinutes = hasSplitMinutes
+    ? (leftBreastMinutes ?? 0) + (rightBreastMinutes ?? 0)
+    : legacyBreastMinutes;
+
   return {
     id: session.id,
     kind: 'feeding',
@@ -135,11 +231,15 @@ export function feedingToEntry(session: FeedingSession): BabyLogEntry {
     displayVolume,
     volumeStatus,
     duration_minutes: session.duration_minutes,
-    breast_minutes: session.breast_minutes,
+    breast_minutes: totalBreastMinutes,
+    left_breast_minutes: leftBreastMinutes,
+    right_breast_minutes: rightBreastMinutes,
+    hasLegacyBreastMinutes: legacyBreastMinutes != null,
     breastVolumeMl,
     bottleVolumeMl,
     breastDisplayVolume,
     bottleDisplayVolume,
+    starting_breast: normalizeBreastSide(session.starting_breast),
     notes: session.notes,
   };
 }
@@ -298,7 +398,13 @@ export function formatDayTotal(
 export function formatDayBreakout(
   day: Pick<
     BabyDay,
-    'bottleTotalMl' | 'breastTotalMl' | 'hasBreastVolume' | 'hasOz' | 'breastMinutesTotal'
+    | 'bottleTotalMl'
+    | 'breastTotalMl'
+    | 'hasBreastVolume'
+    | 'hasOz'
+    | 'breastMinutesTotal'
+    | 'leftBreastMinutesTotal'
+    | 'rightBreastMinutesTotal'
   > | null,
 ): string | null {
   if (!day || (!day.hasBreastVolume && day.breastMinutesTotal <= 0)) return null;
@@ -310,7 +416,14 @@ export function formatDayBreakout(
     parts.push(`Breast ${fmt(day.breastTotalMl)}`);
   }
   if (day.breastMinutesTotal > 0) {
-    parts.push(`${day.breastMinutesTotal}m on breast`);
+    const sideParts: string[] = [];
+    if (day.leftBreastMinutesTotal > 0) sideParts.push(`${day.leftBreastMinutesTotal}m L`);
+    if (day.rightBreastMinutesTotal > 0) sideParts.push(`${day.rightBreastMinutesTotal}m R`);
+    if (sideParts.length > 0) {
+      parts.push(`${day.breastMinutesTotal}m on breast (${sideParts.join(', ')})`);
+    } else {
+      parts.push(`${day.breastMinutesTotal}m on breast`);
+    }
   }
   return parts.join(' · ');
 }
@@ -347,8 +460,16 @@ export function groupEntriesByDay<T extends BabyLogEntry>(entries: readonly T[])
     let breastTotalMl = 0;
     let hasBreastVolume = false;
     let breastMinutesTotal = 0;
+    let leftBreastMinutesTotal = 0;
+    let rightBreastMinutesTotal = 0;
     for (const item of sorted) {
-      if (item.breast_minutes != null && item.breast_minutes > 0) {
+      const leftMins = positiveMinutes(item.left_breast_minutes) ?? 0;
+      const rightMins = positiveMinutes(item.right_breast_minutes) ?? 0;
+      if (leftMins > 0 || rightMins > 0) {
+        leftBreastMinutesTotal += leftMins;
+        rightBreastMinutesTotal += rightMins;
+        breastMinutesTotal += leftMins + rightMins;
+      } else if (item.breast_minutes != null && item.breast_minutes > 0) {
         breastMinutesTotal += Math.round(item.breast_minutes);
       }
       if (item.volumeStatus === 'pending') {
@@ -388,6 +509,8 @@ export function groupEntriesByDay<T extends BabyLogEntry>(entries: readonly T[])
       breastTotalMl: round1(breastTotalMl),
       hasBreastVolume,
       breastMinutesTotal,
+      leftBreastMinutesTotal,
+      rightBreastMinutesTotal,
       band: volumeBand(roundedTotalMl),
     });
   }
@@ -468,8 +591,12 @@ export function formatLogSummary(
             meta.push('breast');
           }
         }
-        if (e.breast_minutes != null && e.breast_minutes > 0) {
-          meta.push(`${e.breast_minutes}m breast`);
+        const breastTime = formatBreastTime(e);
+        if (breastTime) {
+          meta.push(breastTime);
+        }
+        if (e.starting_breast) {
+          meta.push(`started ${breastShortLabel(e.starting_breast)}`);
         }
         if (e.duration_minutes != null && e.duration_minutes > 0) {
           meta.push(`${e.duration_minutes}m`);
@@ -480,6 +607,9 @@ export function formatLogSummary(
         }
         if (e.volumeStatus === 'unknown') {
           return `${formatCompactTime(e.at)} (forgotten)${suffix}`;
+        }
+        if (e.displayVolume === 0 && (breastTime || e.starting_breast)) {
+          return `${formatCompactTime(e.at)} breast${suffix}`;
         }
         return `${formatCompactTime(e.at)} ${formatVolume(e.displayVolume)}${unitLabel(e.unit)}${suffix}`;
       })
